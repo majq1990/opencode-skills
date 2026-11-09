@@ -15,10 +15,10 @@
 #   - 渲染 master=主机名（node1/2/3，非 IP；填 IP 菜单反查全 null）
 #   - step0 必填 yum 端口；step2 子菜单 0；step3 含出口 nginx 全局参数序列 + y 冗余
 #   - 新增 G2 支持软件 CLI 预装（9 类）+ G3 依赖预填（fill_depends.txt）
-# v5 变更（2026-11-09 下载血案复盘，v5.1 补 SSH 连杀 30 分钟退出 + pkill 自杀修复）：
+# v5 变更（2026-11-09 下载血案复盘，v5.1 补 SSH 连杀 30 分钟退出 + pkill 自杀修复，v5.2 拆独立 gate 改 E 驱动重试）：
 #   - 存活检测宽模式 pgrep '[d]l_v2\.sh'（绝对/相对路径都认）+ flock 互斥防双跑
 #   - 外层真重跑（原来只打印文案不 relaunch）；僵死看门狗：运行中总字节 15 分钟零增长则杀树重跑
-#   - D→E 加 gzip -t 全量门禁：坏包自动删除重下（最多 2 轮），杜绝腐包进初始化
+#   - 完整性由 E 步解压兜底：E 挂则从 init.log 抠坏包名删包重下（最多 2 轮）；wait_dl() 内层等待 D/E 共用
 set -uo pipefail
 
 REGION=cn-wulanchabu; ZONE=cn-wulanchabu-c
@@ -145,10 +145,9 @@ P "$N1" --cmd "cat > /root/dl_input.txt" --input "$WORKDIR/dl_input.txt" >/dev/n
 # 官方 dl_v2.sh 前台执行；SSH 断连风险用本地后台承接（远端前台保证 stdin 正常）
 launch_dl
 fi
-DL_OK=0; VERIFY_ROUND=0
+DL_OK=0
 STALL=0; LAST_BYTES=0; EMPTY=0
-# 外层重试（真重跑，2026-11-09 修）：僵死/退出 → 杀树 + launch_dl() 拉起，直到包齐
-for round in $(seq 1 12); do
+wait_dl() { # 内层等待（D 与 E 重试共用）：ST=D 时返回；看门狗 15 分钟零增长杀树，SSH 30 分钟空回包自杀
   for i in $(seq 1 24); do
     sleep 300
     R=$(R "$N1" --cmd "pgrep -f '[d]l_v2\.sh' >/dev/null && echo R || echo D; ls /root/*.tar.gz 2>/dev/null | wc -l; du -cb /root/*.tar.gz 2>/dev/null | tail -1 | cut -f1" 2>/dev/null | head -3)
@@ -175,17 +174,13 @@ for round in $(seq 1 12); do
     [ "$EMPTY" -ge 6 ] && die SSH失败 "node1 连续 30 分钟无响应（sshd 可能挂死，参考 pitfall 用 aliyun ecs RebootInstance 重置）"
     [ "$ST" = "D" ] && break
   done
+} # wait_dl 结束
+# 外层重试（真重跑）：僵死/退出 → 杀树 + launch_dl() 拉起，直到包齐
+for round in $(seq 1 12); do
+  wait_dl
   N=$(R "$N1" --cmd "ls /root/*.tar.gz 2>/dev/null | wc -l" 2>/dev/null | head -1)
-  if [ "${N:-0}" -ge 30 ] && [ "$ST" = "D" ]; then
-    echo "$(date +%H:%M:%S) 包数达标（$N）且下载已结束，gzip -t 全量校验..."
-    BAD=$(R "$N1" --cmd 'cd /root && for f in oneinstall_v2*.tar.gz; do gzip -t $f 2>/dev/null || echo $f; done; echo VERIFY_DONE' 2>/dev/null | tee "$WORKDIR/verify_last.txt" | grep tar.gz || true)
-    grep -q VERIFY_DONE "$WORKDIR/verify_last.txt" || { echo "$(date +%H:%M:%S) 校验通道失败（SSH 空回包），下一轮重试"; continue; }
-    if [ -z "$BAD" ]; then DL_OK=1; break; fi
-    echo "$(date +%H:%M:%S) 坏包自动删包重下（第 $((VERIFY_ROUND+1))/2 轮）：$BAD"
-    [ "$VERIFY_ROUND" -ge 2 ] && die 资源下载失败 "坏包反复出现（源站文件可能变更，需人工介入）：$BAD"
-    R "$N1" --cmd "cd /root && rm -f $BAD && echo REMOVED" >/dev/null 2>&1
-    VERIFY_ROUND=$((VERIFY_ROUND+1))
-  fi
+  # （独立 gzip gate 已移除：完整性由 E 步解压兜底，2026-11-09 用户定）
+  if [ "${N:-0}" -ge 30 ] && [ "$ST" = "D" ]; then DL_OK=1; break; fi
   if [ "$ST" = "R" ]; then echo "$(date +%H:%M:%S) 仍在下载中，继续等"; continue; fi
   [ "$ST" = "D" ] && { echo "$(date +%H:%M:%S) round=$round 下载未完成（pkgs=$N），真重跑 dl_v2"; launch_dl; }
 done
@@ -198,11 +193,22 @@ done
 [ -z "$MISS_PKG" ] || die 资源下载失败 "env 组包缺失:$MISS_PKG（dl_v2 base_select 应为 2）"
 echo "下载完成（env 组三包齐）"; elapsed
 
-# ---------- E 部署工具初始化（官方 oneinstall_v2.sh：解压+建目录，规则2 不跑环境安装） ----------
+# ---------- E 部署工具初始化（官方 oneinstall_v2.sh：解压即完整性检查，坏包驱动删包重下） ----------
 echo "[E] 部署工具初始化（oneinstall_v2.sh，EOF 自动退出菜单）..."
-R "$N1" --cmd "cd /root && timeout 1800 bash oneinstall_v2.sh < /dev/null > /root/init.log 2>&1; echo INIT_DONE; ls -d /egova/onekey_install/oneinstall_v2/install.sh && echo INIT_OK" \
-  | grep -q INIT_OK || die 初始化失败 "oneinstall_v2.sh 未产出 install.sh（查看 /root/init.log 定位）"
-elapsed
+E_ROUND=0
+while true; do
+  R "$N1" --cmd "cd /root && timeout 1800 bash oneinstall_v2.sh < /dev/null > /root/init.log 2>&1; echo INIT_DONE; ls -d /egova/onekey_install/oneinstall_v2/install.sh && echo INIT_OK" \
+    | grep -q INIT_OK && break
+  FAIL_PKG=$(R "$N1" --cmd "grep '失败' /root/init.log 2>/dev/null | grep -o 'oneinstall_v2[^ ]*\.tar\.gz' | head -1" 2>/dev/null | grep tar.gz | head -1 || true)
+  echo "[E] 初始化失败，坏包定位：${FAIL_PKG:-未知}（init.log 为准）"
+  [ -z "${FAIL_PKG:-}" ] && die 初始化失败 "oneinstall_v2.sh 未产出 install.sh 且定位不到坏包（查看 /root/init.log 定位）"
+  [ "$E_ROUND" -ge 2 ] && die 初始化失败 "坏包反复出现:$FAIL_PKG（源站文件可能变更，需人工介入）"
+  R "$N1" --cmd "cd /root && rm -f $FAIL_PKG && echo REMOVED" >/dev/null 2>&1
+  E_ROUND=$((E_ROUND+1))
+  launch_dl
+  ST=X; while [ "$ST" != "D" ]; do wait_dl; done
+done
+echo "[E] 初始化完成"; elapsed
 
 # ---------- F 配置渲染（规则4：按 2026-11-06 周五实际部署数据，不自己猜） ----------
 # 周五实测（2026-11-07 凌晨实查 + 2026-11-08 源码级确认）：

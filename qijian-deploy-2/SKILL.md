@@ -6,7 +6,7 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 # 麒舰微服务栈一键部署 Skill
 
-> **版本**：v1.3.0（2026-11-09：下载血案复盘补丁——flock 防双跑/真重跑/僵死看门狗/gzip-t 门禁）
+> **版本**：v1.3.1（2026-11-09：拆 gate 改 E 驱动重试 + wait_dl 共用 + 运行禁改规则）
 > **最近一次成功部署**：2026-11-06（乌兰察布 C 区，麒麟 V10 SP3 x86，3 节点 8U32G；入口 `/eurbanpro/index.html` HTTP 200）
 > **注意**：本 skill 用于麒舰考核/测试环境快速搭建。生产环境部署走独立流程。
 
@@ -274,7 +274,7 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
 15. **dl_v2 下载包自动解压**：env-repo / env-bin / web 包后续命令自动解压落位 `src/{bin,repo,web}`，无需手工 tar；step 0 成功判据 = `/egova/opt/repo/<os>` 建好 + `/etc/yum.repos.d/egova-oneinstall-local.repo` 存在
 16. **远端自持 dl_v2 必须相对路径启动**：`--reuse` 的存活检测是 `pgrep -f '^bash dl_v2.sh'`，`bash /root/dl_v2.sh`（绝对路径）匹配不上 → 误判死亡 → 再起一棵双跑同写坏包（2026-11-09 实测）。正确姿势：`cd /root && bash dl_v2.sh < dl_input.txt`
 17. **僵死 wget 只杀传输不杀编排**：ESTABLISHED + 50 秒 0 字节即判死，只 kill 该 wget 子进程；禁 kill dl_v2 主进程。断点续传默认禁用：凡 size>远端 Content-Length 或 gzip -t 失败，一律删包全新直下到 `.tmp`/fresh 名，验完 `mv` 原子替换（2026-11-09：跨版本续传 + 双写并发是两类坏包根因）
-18. **阶段门禁按"个数 + gzip -t + 远端 size"三件套**：任一失败不进 oneinstall；auto_deploy.sh v5 起已内置（flock 防双跑/真重跑/僵死看门狗/gzip-t 门禁/SSH 连杀），详见脚本 D 段
+18. **完整性由 E 步解压兜底（2026-11-09 用户定，独立 gate 已拆）**：不再单独跑 gzip 全量循环；E 挂则从 init.log「失败」行抠坏包名→删包→真重跑→`wait_dl()` 等退→重跑 E，最多 2 轮
 19. **运行中禁改脚本文件（血规则，2026-11-09 15:23 实测崩）**：bash 按字节偏移读脚本，实例运行中任何插入/删除都会让行号错位，跑飞到一半代码直接 `syntax error` 退出。改脚本前必须先确认无实例在跑（本地 `Get-CimInstance Win32_Process` 查 auto_deploy，或等实例正常退出）；只读不写是唯一安全操作
 20. **416 语义与真值（2026-11-09 实测）**：`416 Range Not Satisfiable` = 本地≥远端，dl_v2 直接跳过——腐包若 size≥远端（如 env-repo 4.84G > 远端 3.45G）会被**永久跳过**，只能删包重下。当前真值：env-repo `3452585057`、common-bin-x86 `4414156589`；对不上就删包，别犹豫
 21. **手动兜底（2026-11-09 用户实测）**：官方 dl_v2.sh 手跑一遍（菜单 3/1/1/2/2/空/账号/密码/faq/0）约 10 分钟即完工——自动流任何时候跑飞，先回这条路保底，再修脚本
