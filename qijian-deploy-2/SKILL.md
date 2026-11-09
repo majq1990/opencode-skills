@@ -271,13 +271,14 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
 12. **metadata.yml service 段 null → outlet_nginx 失败**：未部署的 service 型应用（eUrbanMIS/eUrbanMF/eUrbanSG/eGovaPublic/IMserver/statgather）写成 null，outlet_nginx 角色 `| default({})` 挡不住 None → `NoneType has no len()`，出口 nginx 路由不生成。修复：python3 把 service 段 null → `{}` 后重跑（续装）
 13. **麒舰默认必须部署 m2（运管服）**：不是可选项（2026-11-06 用户确认）
 14. **license 统一地址（乌兰察布）**：`egova_license_url: "172.21.133.146:11113"`（host:port 无 http:// 前缀），所有乌兰察布环境通用
-15. **dl_v2 下载包自动解压**：env-repo / env-bin / web 包后续命令自动解压落位 `src/{bin,repo,web}`，无需手工 tar；step 0 成功判据 = `/egova/opt/repo/<os>` 建好 + `/etc/yum.repos.d/egova-oneinstall-local.repo` 存在
-16. **远端自持 dl_v2 必须相对路径启动**：`--reuse` 的存活检测是 `pgrep -f '^bash dl_v2.sh'`，`bash /root/dl_v2.sh`（绝对路径）匹配不上 → 误判死亡 → 再起一棵双跑同写坏包（2026-11-09 实测）。正确姿势：`cd /root && bash dl_v2.sh < dl_input.txt`
+15. **E 步解压布局（2026-11-09 用户纠正）**：`oneinstall_v2.sh` 在**当前目录**解包（code_latest 先解，落 `/root/oneinstall_v2` 工作区，kylin 属主+包内时间戳），成品拷到 `/egova/onekey_install/oneinstall_v2/`（install.sh 的家）。`/root/oneinstall_v2` 系正常 scratch，每次跑都会重建——**禁删**；E 成功判据 = `/egova/.../install.sh` 存在；step 0 成功判据 = `/egova/opt/repo/<os>` 建好 + `/etc/yum.repos.d/egova-oneinstall-local.repo` 存在
+16. **远端自持 dl_v2 必须相对路径启动**：存活检测宽模式 `pgrep -f '[d]l_v2\.sh'`（v5.1，相对/绝对路径都认）+ `flock` 互斥，双跑已不可能（2026-11-09 上午双写坏包教训）。正确姿势：`cd /root && flock -n /root/dl_v2.lock bash dl_v2.sh < dl_input.txt`
 17. **僵死 wget 只杀传输不杀编排**：ESTABLISHED + 50 秒 0 字节即判死，只 kill 该 wget 子进程；禁 kill dl_v2 主进程。断点续传默认禁用：凡 size>远端 Content-Length 或 gzip -t 失败，一律删包全新直下到 `.tmp`/fresh 名，验完 `mv` 原子替换（2026-11-09：跨版本续传 + 双写并发是两类坏包根因）
 18. **完整性由 E 步解压兜底（2026-11-09 用户定，独立 gate 已拆）**：不再单独跑 gzip 全量循环；E 挂则从 init.log「失败」行抠坏包名→删包→真重跑→`wait_dl()` 等退→重跑 E，最多 2 轮
 19. **运行中禁改脚本文件（血规则，2026-11-09 15:23 实测崩）**：bash 按字节偏移读脚本，实例运行中任何插入/删除都会让行号错位，跑飞到一半代码直接 `syntax error` 退出。改脚本前必须先确认无实例在跑（本地 `Get-CimInstance Win32_Process` 查 auto_deploy，或等实例正常退出）；只读不写是唯一安全操作
 20. **416 语义与真值（2026-11-09 实测）**：`416 Range Not Satisfiable` = 本地≥远端，dl_v2 直接跳过——腐包若 size≥远端（如 env-repo 4.84G > 远端 3.45G）会被**永久跳过**，只能删包重下。当前真值：env-repo `3452585057`、common-bin-x86 `4414156589`；对不上就删包，别犹豫
 21. **手动兜底（2026-11-09 用户实测）**：官方 dl_v2.sh 手跑一遍（菜单 3/1/1/2/2/空/账号/密码/faq/0）约 10 分钟即完工——自动流任何时候跑飞，先回这条路保底，再修脚本
+22. **install.sh 操作台（2026-11-09 用户实测）**：E 完成后 `bash /egova/onekey_install/oneinstall_v2/install.sh` 进菜单，顺序 0（本地源，必追输 yum 端口）→1（ansible）→2（加服务器，需三机齐）→3（部署）。单机只能走到 1；`q` 退出不伤状态，可反复进
 
 ## 完成后对话回显模板
 
