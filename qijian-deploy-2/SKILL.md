@@ -6,7 +6,7 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 # 麒舰微服务栈一键部署 Skill
 
-> **版本**：v1.4.0（2026-11-10：setsid 会话脱离修根因——"手动能跑、脚本跑就卡"的定案修复）
+> **版本**：v1.5.0（2026-11-10：三节点实战补丁——跳 step2 三件套 / group 锁 / nacos 鉴权 KEY）
 > **最近一次成功部署**：2026-11-06（乌兰察布 C 区，麒麟 V10 SP3 x86，3 节点 8U32G；入口 `/eurbanpro/index.html` HTTP 200）
 > **注意**：本 skill 用于麒舰考核/测试环境快速搭建。生产环境部署走独立流程。
 
@@ -280,6 +280,15 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
 21. **手动兜底（2026-11-09 用户实测）**：官方 dl_v2.sh 手跑一遍（菜单 3/1/1/2/2/空/账号/密码/faq/0）约 10 分钟即完工——自动流任何时候跑飞，先回这条路保底，再修脚本
 22. **install.sh 操作台（2026-11-09 用户实测）**：E 完成后 `bash /egova/onekey_install/oneinstall_v2/install.sh` 进菜单，顺序 0（本地源，必追输 yum 端口）→1（ansible）→2（加服务器，需三机齐）→3（部署）。单机只能走到 1；`q` 退出不伤状态，可反复进
 23. **远端长任务必须 setsid 脱离会话（血规则，2026-11-10 实测确认）**：脚本里用 `R ... &` 后台承接，SSH 通道一被回收（本地会话重启/后台 job 被 reap），远端下载进程就变"活着但不读"——连接仍 ESTABLISHED、Recv-Q 冻在 socket 缓冲上限（实测 4.7MB）、文件零增长、每次精确卡在 ~1.386GB。齐套姿势：`setsid nohup bash dl_v2.sh < dl_input.txt > /root/dl_run.log 2>&1 &`，命令 3 秒返回、通道立刻关闭、下载进入独立会话。**实证（2026-11-10）**：同一台 2U4G/40G 机器，旧版必僵在 1.386GB；改 setsid 后本地 Windows 整机重启，远端 pid 照跑，连续下到 3.99GB、env-repo 完整收齐，零干预。**末尾禁止追加 `< /dev/null`**（会覆盖 `< dl_input.txt`，菜单拿不到输入）
+24. **跳过 install step 2（加服务器）必须手工补三件事（2026-11-10 实战，一次踩三个坑）**：
+    `install.sh` 的 `add_host()` 是 `count+1` 递增，hosts.yml 已预填 node1/2/3 时再跑会加出 node4/node5，所以**必须跳过 step 2**；但 step 2 的 `add_a_server` 顺带做了三件必要的事，跳过就必须手工补：
+    - **① os-release 规范化**：`scp node1:/etc/os-release → node2,node3`。node1 的已被改成 `NAME="kylin_x86"`，而新机是 `NAME="Kylin Linux Advanced Server"` / release `Lance`；nginx/common 等角色用 `when: ansible_distribution in ['kylin_x86',...]` 判定，不匹配就**静默 skip** → openresty 没装 → giscenter 报 `/usr/local/openresty/nginx/conf does not exist`
+    - **② 本地 yum 源分发**：`mkdir -p /etc/yum.repos.d/backup && mv /etc/yum.repos.d/*.repo backup/`，再 `scp /etc/yum.repos.d/egova-oneinstall-local.repo root@<node>:/etc/yum.repos.d/` + `yum clean all && yum makecache`。缺了它 → `openresty 未找到匹配的包`
+    - **③ SSH 免密**：node1 公钥入 node2/3 的 authorized_keys（本 skill 已在 C 段做）
+    验证口径：`ansible -i inventory/hosts.yml all -m setup -a 'filter=ansible_distribution'` 三台必须都是 `kylin_x86`；被控机 `yum list available | grep -c openresty` 应 ≥4
+25. **`/etc/group` 被 `chattr +i` 锁死导致 groupadd 失败（2026-11-10 实测）**：`fatal: groupadd：无法打开 /etc/group`。部署脚本会对 `/etc/passwd /etc/shadow /etc/group /etc/gshadow` 加 immutable 保护，解锁任务偶发不生效。诊断：`lsattr /etc/group` 若见 `i` 标志即中招。修复：三台 `chattr -i /etc/passwd /etc/shadow /etc/group /etc/gshadow`，`groupadd -f probe && groupdel probe` 验证后可重跑续装
+26. **nacos 鉴权标识 KEY 模板写错导致就绪探测永远 403（2026-11-10 实测）**：`等待 nacos 服务完全启动(v3 命名空间接口可见)` 连续 24 次重试失败，但 nacos 其实活着（8848/9848 监听、UI 200）。真因：`ansible/roles/nacos/templates/docker-compose.yml.j2` 写成 `NACOS_AUTH_IDENTITY_KEY=eGovaNacos`，而 playbook 发的头是 `serverIdentity: eGovaNacos`——KEY 该填**头名称** `serverIdentity`，不是值。修复：`sed -i 's/NACOS_AUTH_IDENTITY_KEY=eGovaNacos/NACOS_AUTH_IDENTITY_KEY=serverIdentity/'`，重跑后 nacos 安装成功。**附带**：nacos 3.2.1 已移除 v1 OpenAPI（`/nacos/v1/ns/*` 返回 **501 Not Implemented**），任何用 v1 接口做健康探测的老脚本都会失效
+27. **部署失败先查三个"沉默跳过"点（2026-11-10 排序）**：①`lsattr /etc/group` 有无 `i`；②三台 `ansible_distribution` 是否都是 `kylin_x86`；③被控机有没有 `egova-oneinstall-local.repo`。这三处任一不对，playbook 会给出看起来毫不相干的报错（组创建失败 / 目录不存在 / 包未找到），实际根因都在这里
 
 ## 完成后对话回显模板
 
