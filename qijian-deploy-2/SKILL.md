@@ -6,7 +6,7 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 # 麒舰微服务栈一键部署 Skill
 
-> **版本**：v1.3.1（2026-11-09：拆 gate 改 E 驱动重试 + wait_dl 共用 + 运行禁改规则）
+> **版本**：v1.4.0（2026-11-10：setsid 会话脱离修根因——"手动能跑、脚本跑就卡"的定案修复）
 > **最近一次成功部署**：2026-11-06（乌兰察布 C 区，麒麟 V10 SP3 x86，3 节点 8U32G；入口 `/eurbanpro/index.html` HTTP 200）
 > **注意**：本 skill 用于麒舰考核/测试环境快速搭建。生产环境部署走独立流程。
 
@@ -279,6 +279,7 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
 20. **416 语义与真值（2026-11-09 实测）**：`416 Range Not Satisfiable` = 本地≥远端，dl_v2 直接跳过——腐包若 size≥远端（如 env-repo 4.84G > 远端 3.45G）会被**永久跳过**，只能删包重下。当前真值：env-repo `3452585057`、common-bin-x86 `4414156589`；对不上就删包，别犹豫
 21. **手动兜底（2026-11-09 用户实测）**：官方 dl_v2.sh 手跑一遍（菜单 3/1/1/2/2/空/账号/密码/faq/0）约 10 分钟即完工——自动流任何时候跑飞，先回这条路保底，再修脚本
 22. **install.sh 操作台（2026-11-09 用户实测）**：E 完成后 `bash /egova/onekey_install/oneinstall_v2/install.sh` 进菜单，顺序 0（本地源，必追输 yum 端口）→1（ansible）→2（加服务器，需三机齐）→3（部署）。单机只能走到 1；`q` 退出不伤状态，可反复进
+23. **远端长任务必须 setsid 脱离会话（血规则，2026-11-10 定案）**：脚本里用 `R ... &` 后台承接，SSH 通道一被回收（本地会话重启/后台 job 被 reap），远端下载进程就变"活着但不读"——连接仍 ESTABLISHED、Recv-Q 冻在 socket 缓冲上限（实测 4.7MB）、文件零增长。齐套姿势：`setsid nohup bash dl_v2.sh < dl_input.txt > /root/dl_run.log 2>&1 < /dev/null &`，命令 3 秒返回、通道立刻关闭、下载不受影响。**这是"手动跑就 OK、脚本跑就卡"的唯一根因**（手动=真实 TTY 前台，进程树不受通道影响）
 
 ## 完成后对话回显模板
 

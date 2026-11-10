@@ -121,11 +121,10 @@ R "$N1" --cmd "ssh-keyscan -T 5 $P1 $P2 $P3 2>/dev/null >> ~/.ssh/known_hosts; s
 # 断点续跑：检测 dl_v2 已在远端运行则跳过启动，直接进入等待（本地脚本死亡不影响远端下载）
 # 存活检测用宽模式（相对/绝对路径都认）+ flock 互斥防双跑（2026-11-09 双写坏包教训）
 dl_alive() { R "$N1" --cmd "pgrep -f '[d]l_v2\.sh' >/dev/null && echo R || echo D" 2>/dev/null | head -1; }
-launch_dl() { # 真重跑：flock 互斥启动官方 dl_v2（锁被占=另有实例在跑，视为运行中）
-  R "$N1" --cmd "cd /root && flock -n /root/dl_v2.lock bash dl_v2.sh < /root/dl_input.txt" > "$WORKDIR/dl_run.log" 2>&1 &
-  echo "  dl_v2 已触发（本地 pid $!，5 秒后验活）"
-  sleep 5
-  [ "$(dl_alive)" = "R" ] && echo "  dl_v2 存活确认" || echo "  ⚠️ dl_v2 未见存活（锁被占或启动失败），下一轮重试"
+launch_dl() { # 真重跑：flock 互斥 + setsid 完全脱离 SSH 会话（2026-11-10 血规则：不脱离会被通道回收打断）
+  OUT=$(R "$N1" --cmd "cd /root && setsid nohup flock -n /root/dl_v2.lock bash dl_v2.sh < /root/dl_input.txt > /root/dl_run.log 2>&1 & sleep 3; pgrep -f '[d]l_v2\.sh' >/dev/null && echo LAUNCHED || echo NOT_STARTED" 2>/dev/null | grep -E 'LAUNCHED|NOT_STARTED' | head -1)
+  echo "  dl_v2 启动结果: ${OUT:-NO_ECHO}"
+  [ "$OUT" = "LAUNCHED" ] && echo "  dl_v2 存活确认（已脱离会话）" || echo "  ⚠️ dl_v2 未见存活（锁被占或启动失败），下一轮重试"
 }
 DL_STATE=$(dl_alive)
 if [ "$DL_STATE" = "R" ]; then
