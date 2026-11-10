@@ -288,7 +288,12 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
     验证口径：`ansible -i inventory/hosts.yml all -m setup -a 'filter=ansible_distribution'` 三台必须都是 `kylin_x86`；被控机 `yum list available | grep -c openresty` 应 ≥4
 25. **`/etc/group` 被 `chattr +i` 锁死导致 groupadd 失败（2026-11-10 实测）**：`fatal: groupadd：无法打开 /etc/group`。部署脚本会对 `/etc/passwd /etc/shadow /etc/group /etc/gshadow` 加 immutable 保护，解锁任务偶发不生效。诊断：`lsattr /etc/group` 若见 `i` 标志即中招。修复：三台 `chattr -i /etc/passwd /etc/shadow /etc/group /etc/gshadow`，`groupadd -f probe && groupdel probe` 验证后可重跑续装
 26. **nacos 鉴权标识 KEY 模板写错导致就绪探测永远 403（2026-11-10 实测）**：`等待 nacos 服务完全启动(v3 命名空间接口可见)` 连续 24 次重试失败，但 nacos 其实活着（8848/9848 监听、UI 200）。真因：`ansible/roles/nacos/templates/docker-compose.yml.j2` 写成 `NACOS_AUTH_IDENTITY_KEY=eGovaNacos`，而 playbook 发的头是 `serverIdentity: eGovaNacos`——KEY 该填**头名称** `serverIdentity`，不是值。修复：`sed -i 's/NACOS_AUTH_IDENTITY_KEY=eGovaNacos/NACOS_AUTH_IDENTITY_KEY=serverIdentity/'`，重跑后 nacos 安装成功。**附带**：nacos 3.2.1 已移除 v1 OpenAPI（`/nacos/v1/ns/*` 返回 **501 Not Implemented**），任何用 v1 接口做健康探测的老脚本都会失效
-27. **部署失败先查三个"沉默跳过"点（2026-11-10 排序）**：①`lsattr /etc/group` 有无 `i`；②三台 `ansible_distribution` 是否都是 `kylin_x86`；③被控机有没有 `egova-oneinstall-local.repo`。这三处任一不对，playbook 会给出看起来毫不相干的报错（组创建失败 / 目录不存在 / 包未找到），实际根因都在这里
+27. **部署前必须先关 firewalld（血规则，2026-11-10 实测）**：麒麟/欧拉默认 `firewalld` 是 active，而部署脚本 `common` 角色只检查 **ufw**（麒麟根本没有），**完全不管 firewalld**。后果极具迷惑性：`deploy.flag` 显示 `done 0` 全绿，但入口 502、出口 nginx 日志 `connect() failed (113: No route to host)`；更狠的是应用启动时连不上 MySQL → `NoRouteToHostException` → HikariPool 初始化失败 → Spring 上下文起不来 → 端口永不监听（`ps` 里进程还在，看着像"启动慢"）。**部署第一步就在三台执行**：`systemctl stop firewalld && systemctl disable firewalld`（安全边界交给阿里云安全组；若必须保留防火墙，至少放行 3306/6380/8848/2182/8080/16000 等内网端口）。已经踩坑的补救：关完防火墙后 `systemctl restart` 所有 `micro-service` 单元，应用才会重新连库
+28. **部署失败先查三个"沉默跳过"点（2026-11-10 排序）**：①`lsattr /etc/group` 有无 `i`；②三台 `ansible_distribution` 是否都是 `kylin_x86`；③被控机有没有 `egova-oneinstall-local.repo`。这三处任一不对，playbook 会给出看起来毫不相干的报错（组创建失败 / 目录不存在 / 包未找到），实际根因都在这里
+29. **nacos 3.x 的健康探测坑（2026-11-10）**：`/nacos/v1/ns/*` 全部返回 **501 Not Implemented**（v1 OpenAPI 已移除），
+    `/nacos/v1/console/health/readiness` 返回 **404**。可用的免鉴权探针：`/nacos/v1/ns/operator/metrics` → 200。
+    判 403 时要区分：`{"code":10001,"message":"access denied","data":"...User not found..."}` = 鉴权头没被识别（见 pitfall 26），
+    不是服务没起来
 
 ## 完成后对话回显模板
 
