@@ -307,12 +307,34 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
 自动释放：<次日 23:59>
 ```
 
+## 部署后必跑：信创软件版本探测（xinchuang-pkg-probe）
+
+⚠️ **本 skill 的终点不是「入口 200」，验收通过后必须接着跑 `xinchuang-pkg-probe`**（用户 2026-11-11 明确要求入册）。
+
+**为什么必须跑**：麒麟/欧拉/UOS 节点上实际装了什么版本的 mysql、redis、nginx、openssl、glibc、jdk、docker、nacos 等 30 项第三方软件，只有部署完才知道。这些版本直接决定：
+- 交付台账的准确性（哪些组件、什么版本、装在哪个 OS × CPU 组合上）
+- CVE 风险面（老版本 nginx/openssl/glibc 是漏洞重灾区）
+- 后续信创适配与漏洞响应的基准数据
+
+**怎么跑**：
+```
+skill xinchuang-pkg-probe        # 或按 skill 内的参数化方式调起
+```
+它会把三台节点的实际版本按 `(软件 × OS × CPU)` 落矩阵表，按 `yyyymmdd-OS_VER` 批次落问题记录表，并打 CVE 风险标记。
+
+**配套关系**：
+- 与 `egova-security-scan` 配套：扫描机 → 目标节点；`xinchuang-pkg-probe` 可由扫描完成后自动链调，也可独立按参数调起
+- 与 `build-pipeline` **无关**：那个是跨 OS 打 RPM/DEB 包，跟部署无先后关系
+
+**执行顺序**：`qijian-deploy`（部署 + 入口 200）→ **`xinchuang-pkg-probe`（版本探测 + 台账 + CVE）** → 需要时再走漏洞响应流程
+
 ## 善后提醒
 
 1. **改密**：`Egova@123` 是出厂默认，生产环境立即改
 2. **自动释放时间**：抢占式次日 23:59 被阿里云回收，长期使用请转按量付费
 3. **浏览器验收**：访问 `http://<n1>:8080` 走一遍登录 + 关键菜单
 4. **留痕**：把 3 个 InstanceId / 公网 IP / 本次 OS / preset 写入 memory
+5. **跑信创版本探测**：`xinchuang-pkg-probe`（见上节，必跑）
 
 ## 脚本清单
 
