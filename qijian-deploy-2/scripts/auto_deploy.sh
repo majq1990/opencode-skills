@@ -47,8 +47,27 @@ mkdir -p "$WORKDIR"; exec > >(tee -a "$LOG") 2>&1
 echo "==== 麒舰全自动部署 $(date '+%F %T') $REGION/$ZONE 盘=${DISK}G 节点=$NODES ===="
 
 is_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
-notify() { curl -s -m 15 -X POST "$WEBHOOK" -H "Content-Type: application/json" \
-  -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"#oneinstall $1\n$2\"}}" >/dev/null; echo "[notify] $1"; }
+# 钉钉推送：① 用 python 生成纯 ASCII JSON（\uXXXX 转义），彻底规避中文经 shell 传参乱码
+#           ② 10 分钟内同内容只推一次，避免重试风暴刷屏
+notify() {
+  local T="$1" B="$2"
+  python - "$T" "$B" > "$WORKDIR/_ding.json" <<'PY'
+import json, sys
+t, b = sys.argv[1], sys.argv[2]
+print(json.dumps({"msgtype": "text", "text": {"content": f"#oneinstall {t}\n{b}"}}, ensure_ascii=True))
+PY
+  local H; H=$(md5sum "$WORKDIR/_ding.json" | cut -d' ' -f1)
+  local S="$WORKDIR/.ding_last"
+  if [ -f "$S" ]; then
+    local L; L=$(cat "$S"); local LT="${L%%|*}" LH="${L#*|}"
+    if [ "$LH" = "$H" ] && [ $(( $(date +%s) - LT )) -lt 600 ]; then
+      echo "[notify] 跳过重复推送（10 分钟内同内容）：$T"; return 0
+    fi
+  fi
+  echo "$(date +%s)|$H" > "$S"
+  curl -s -m 15 -X POST "$WEBHOOK" -H "Content-Type: application/json" --data-binary @"$WORKDIR/_ding.json" >/dev/null
+  echo "[notify] $T"
+}
 die() { notify "【麒舰部署 · $1】" "$2（累计耗时 $(( ($(date +%s)-T0)/60 )) 分钟）"; exit 1; }
 R() { python "$SCRIPT_DIR/rrun.py" exec "$@"; }
 P() { python "$SCRIPT_DIR/rrun.py" stdin "$@"; }

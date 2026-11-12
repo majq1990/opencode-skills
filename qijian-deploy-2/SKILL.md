@@ -247,11 +247,27 @@ sshpass 不可用时替代方案：
 
 ## 钉钉推送规范
 
+⚠️ **两条硬约束（2026-11-12 实测踩坑，违反会乱码 + 刷屏）**
+
+1. **JSON 必须纯 ASCII**：中文一律走 `\uXXXX` 转义（`json.dumps(..., ensure_ascii=True)`）。
+   直接 `-d "{\"...中文...\"}"` 经 Windows shell 传参会按本地代码页编码，钉钉端收到就是
+   `遞🅿🅿🅿` 这种乱码。
+2. **必须去重**：部署失败会重试，每轮都推会把群刷爆。同一内容 10 分钟内只推一次。
+
+正确写法（`scripts/push_dingtalk.sh` 已实现）：
+
 ```bash
-curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WEBHOOK_TOKEN:-6529f41717e2d0582db6d251c94a6bca7a1196eb8a029a0e9998975c57c245fc}" \
-  -H "Content-Type: application/json" \
-  -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"#oneinstall ${TITLE}\n${CONTENT}\"}}"
+python - "$TITLE" "$BODY" > /tmp/_ding.json <<'PY'
+import json, sys
+t, b = sys.argv[1], sys.argv[2]
+print(json.dumps({"msgtype":"text","text":{"content":f"#oneinstall {t}\n{b}"}}, ensure_ascii=True))
+PY
+MD5=$(md5sum /tmp/_ding.json | cut -d' ' -f1)
+# 与上次 md5 相同且 < 600 秒 → 直接退出，不推
+curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_ding.json
 ```
+
+**禁止**再写内联 `-d "{...}"` 拼中文。
 
 | 触发 | 标题 |
 |---|---|
