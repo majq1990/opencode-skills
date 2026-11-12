@@ -294,6 +294,9 @@ curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WE
     `/nacos/v1/console/health/readiness` 返回 **404**。可用的免鉴权探针：`/nacos/v1/ns/operator/metrics` → 200。
     判 403 时要区分：`{"code":10001,"message":"access denied","data":"...User not found..."}` = 鉴权头没被识别（见 pitfall 26），
     不是服务没起来
+30. **两个工具层小坑（2026-11-11 补）**：
+    ① `aliyun ecs DescribeInstances` 输出含控制字符时 `json.load` 会报 `Invalid control character`，改用 `--cli-query` JMESPath 直取，或 Python 侧先过滤 `<0x20` 字符再解析
+    ② `rrun.py exec` 的 `out.read()` 会读到 EOF 才返回，对「远端 setsid 后台启动」这类命令会一直挂住——本地用异步发出 + 20 秒后靠远端状态确认，不要同步等待
 
 ## 完成后对话回显模板
 
