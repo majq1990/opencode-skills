@@ -363,6 +363,25 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
     同类隐患：`logrotate` 的 `dest=/etc/logrotate.d/egova/logrotate.d/{{ web_app_dir }}.conf`——
     这条路径是**我们自己建的命名空间**，预建父目录是对的；但它被 `ignore_errors` 吞掉，
     表现为「部署成功但日志不切割」。**`ignored` 不为 0 也要看**。
+37. **nacos 安装的 4 个连环坑（2026-11-18 CentOS 7 实测，现场「nacos安装失败」）**：
+    排查顺序建议按 1→4，前两个是致命项：
+    1. **iptables 白名单把自己锁死（最像"服务没起来"，其实服务好着）**
+       现象：控制台能起、8848 端口在听，但 `curl 127.0.0.1:8848` 返回 000/空；容器内直连 200。
+       根因：`nacos_allow_ips` 用 YAML 折叠标量 `>-` 定义 → `set_fact` 得到带换行的**字符串**，
+       `join(' ')`/`product()` 退化成按字符遍历，`172.16.7.161` 变成 `1 7 2 . …`，
+       iptables 生成 `-s 1.0.0.0/32` 这类垃圾规则，且没放行 127.0.0.1 → 本机全 DROP。
+       修法：set_fact 用**单行表达式**保证 list；脚本内加 IP 格式自检；显式 `-s 127.0.0.1 -j RETURN`；
+       **下发后自检本机 8848，不通自动回滚规则**（可用性优先于端口收紧）。
+    2. **失败后永远无法重试**：老逻辑「/egova/nacos 目录非空 → 整块跳过」，一次失败就再也装不上，
+       而且跳过返回 0 → metadata 被记成 success（装不上却显示成功）。
+       修法：目录非空时先探活 v3 接口，通才跳过，不通允许重入安装（复用数据不清库）。
+       注意 `file_count=0` 时探测任务被 skip、没有 rc，要用 `(probe|default({})).get('rc',1)` 兜底。
+    3. **就绪判据 / 断言抢跑**：只等端口监听会抢在 server 就绪前（实测差 15s），
+       断言又是单发 `curl|grep -q` → 冷启动必挂。改成轮询 v3 接口 + 断言 `until/retries`。
+    4. **derby 锁清理路径错**：锁在 `standalone-data/derby-data/db.lck`，
+       老代码删 `standalone-data/db.lck` → 永远删不到，服务端残留锁起不来。
+       修法：`find ... -name 'db.lck' -o -name 'dbex.lck' -delete`，判据改「接口不通才清」。
+    验证口径：健康态重跑应 `changed≈11`（跳过安装）；停容器后重跑应 `changed≈23`（重入安装）且 8848=200。
 
 ## 完成后对话回显模板
 
