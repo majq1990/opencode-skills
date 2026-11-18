@@ -348,16 +348,21 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
        正确做法：去注释 → 优先 `_backend` 块 → 只认 `${app}.upstream` 与 `${app}_*.upstream` → 再退回 location 的 `proxy_pass`。
     → **skill 侧权威实现：`scripts/acc_verify.sh`**（自带以上全部修正口径），部署后优先用它。
 36. **CentOS 7 安装基础软件直接 fatal：systemd 219 不预建 drop-in 目录（2026-11-18 实测）**：
-    报错 `fatal: Destination directory /etc/systemd/system.conf.d does not exist`，
-    `PLAY RECAP failed=1` —— 装 mysql/redis 等任何走 `common` 角色的组件都会第一步就挂。
-    根因：`common` 角色直接 `copy` 到 `/etc/systemd/system.conf.d/` 与 `/etc/systemd/user.conf.d/`，
-    这两个目录在 Kylin / UOS 上系统自带，**CentOS 7（systemd 219）没有**。
-    修复：`copy` 之前先 `file: state=directory mode=0755` 建两个目录（已随 oneinstall_v2 提交）。
-    同类隐患：`logrotate` 角色 `dest=/etc/logrotate.d/egova/logrotate.d/{{ web_app_dir }}.conf`，
-    `web_app_dir` 带 `basic/` 前缀时父目录同样不存在 → 配置被 `ignore_errors` 静默吞掉，
-    表现为「部署成功但日志不切割」。修法同上：按目标路径算父目录并预建。
-    自检口径：`ansible-playbook install_mysql.yml -e 'host=node1'` 必须 `failed=0 ignored=0`；
-    **`ignored` 不为 0 也要看**——被 ignore 掉的往往就是没落地的配置。
+    报错 `fatal: Destination directory /etc/systemd/system.conf.d does not exist`，`PLAY RECAP failed=1` ——
+    装 mysql/redis 等任何走 `common` 角色的组件都会第一步就挂。
+    根因：`common` 角色直接 `copy` 到 `/etc/systemd/system.conf.d/`、`/etc/systemd/user.conf.d/`，
+    这两个目录 Kylin/UOS 自带，**CentOS 7（systemd 219）不预建**。
+    ⚠️ **正确姿势是「按 OS 适配」，不是强行 `mkdir`**：把某发行版的目录约定硬塞给另一种发行版，
+    等于用修 bug 的方式引入平台假设。做法：
+    - `stat` 探测目录 → 存在才下发 drop-in（Kylin/UOS 行为不变），不存在就跳过并打提示
+    - 两个 drop-in `copy` 都加 `failed_when: false`：limits 属加固项，永不打挂部署
+    - **兜底放到单元级**：`microservice/templates/system.service.j2` 加 `LimitNOFILE=65535` / `LimitNPROC=4096`，
+      否则没有全局 drop-in 的发行版仍拿系统默认 1024（真实隐患，比 fatal 更隐蔽）
+    - 实测：CentOS 7 删掉目录后重跑 `ok=47 failed=0 ignored=0 skipped=76`，目录仍不存在，mysql 正常；
+      麒麟侧两目录存在、`DefaultLimitNOFILE=65535`，行为不变
+    同类隐患：`logrotate` 的 `dest=/etc/logrotate.d/egova/logrotate.d/{{ web_app_dir }}.conf`——
+    这条路径是**我们自己建的命名空间**，预建父目录是对的；但它被 `ignore_errors` 吞掉，
+    表现为「部署成功但日志不切割」。**`ignored` 不为 0 也要看**。
 
 ## 完成后对话回显模板
 
