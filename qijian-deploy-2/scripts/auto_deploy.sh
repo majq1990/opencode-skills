@@ -340,6 +340,21 @@ for h in $P2 $P3; do
     && echo "  免密 OK $h" || echo "  ⚠️ 免密 FAIL $h（查看 /root/step2.log 定位）"
 done
 
+# ---------- G1 三件套（pitfall 24①，2026-11-19 实测：不做必挂） ----------
+# 不规范化 os-release → ansible_distribution 是 "Kylin Linux Advanced Server"，
+# 而角色里判断的是 kylin_x86 → openresty 被静默 skip → nginx 角色报
+# "Destination directory /usr/local/openresty/nginx/conf does not exist" → 整轮 failed。
+echo "[G1] 三件套：os-release 规范化 + 本地源分发 + 校验"
+for h in $P2 $P3; do
+  R "$N1" --cmd "scp -q -o StrictHostKeyChecking=no /etc/os-release root@$h:/etc/os-release && echo OSREL_OK_$h" 2>/dev/null | grep -q OSREL_OK || echo "  ⚠️ os-release 同步失败 $h"
+  R "$N1" --cmd "ssh -o StrictHostKeyChecking=no root@$h 'mkdir -p /etc/yum.repos.d/backup && mv /etc/yum.repos.d/*.repo /etc/yum.repos.d/backup/ 2>/dev/null; true' ; scp -q -o StrictHostKeyChecking=no /etc/yum.repos.d/egova-oneinstall-local.repo root@$h:/etc/yum.repos.d/ && echo REPO_OK_$h" 2>/dev/null | grep -q REPO_OK || echo "  ⚠️ 本地源分发失败 $h"
+  R "$N1" --cmd "ssh -o StrictHostKeyChecking=no root@$h 'yum clean all >/dev/null 2>&1; yum makecache >/dev/null 2>&1; yum list available 2>/dev/null | grep -c openresty'" 2>/dev/null | tail -1 | sed "s/^/  $h openresty 可选包数: /"
+done
+DIST=$(R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; cd /egova/onekey_install/oneinstall_v2/ansible && ansible -i inventory/hosts.yml all -m setup -a 'filter=ansible_distribution' 2>/dev/null | grep -c 'kylin_x86'" 2>/dev/null | tr -dc '0-9' | head -c2)
+echo "  ansible_distribution=kylin_x86 的节点数: ${DIST:-0}/3"
+[ "${DIST:-0}" = "3" ] || echo "  ⚠️ 三台 os-release 未统一，openresty 可能仍被 skip"
+elapsed
+
 # ---------- G2 支持软件预装（CLI 通道：i_software.sh <type> <host>，唯一交互=y） ----------
 # 依赖配置是设计内人工决策环节；预装+预填把交互压缩为纯 y（2026-11-08 定型）
 echo "[G2] 支持软件 CLI 预装（9 类）..."
