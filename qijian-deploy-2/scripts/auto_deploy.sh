@@ -407,6 +407,19 @@ else
 fi
 elapsed
 
+# ---------- H3 oauth2 discovery 服务补齐（2026-11-19 实测） ----------
+# linglong/materials/dex/gisserver 的 env 带 --oauth2.client.discovery=true，
+# 但缺 Spring Cloud 标准 nacos discovery 开关 → 启动报
+# No qualifying bean of type 'com.alibaba.cloud.nacos.NacosDiscoveryProperties' → 端口永不监听。
+echo "[H3] oauth2 discovery 服务补齐..."
+if [ -f "$SCRIPT_DIR/fix_oauth_discovery2.sh" ]; then
+  python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/fix_oauth_discovery2.sh" /root/fix_oauth.sh >/dev/null 2>&1
+  R "$N1" --cmd "sed -i 's/\r$//' /root/fix_oauth.sh; bash /root/fix_oauth.sh $P2 $P3" 2>/dev/null | tail -15
+else
+  echo "  ⚠️ 缺 fix_oauth_discovery2.sh，跳过"
+fi
+elapsed
+
 # ---------- I 验收 ----------
 sleep 120
 ENTRY=$(R "$N1" --cmd "curl -s -o /dev/null -w '%{http_code}' -m 8 http://127.0.0.1:8080/eurbanpro/index.html" 2>/dev/null | head -1)

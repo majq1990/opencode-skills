@@ -430,6 +430,26 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      判据看 `/egova/log/oneinstall/deploy_YYYYMMDD_*.log` 是否生成 + `run_deploy_bg.sh` 进程在跑。
      ⚠️ 监控 flag 时**不要写 `cat flag || echo RUNNING`**——文件不存在会伪装成"正在跑"，
      白等几小时。必须先判 `[ -f flag ]`，不存在就明确报 NOFLAG。
+ 44. **`oauth2.client.discovery=true` 的服务起不来（2026-11-19 麒麟实机，血规则）**：
+     `linglong / materials / dex / gisserver` 四个服务部署后单元 active、端口永不监听、反复 restart，
+     `journalctl` 里一片空白（单元 `StandardOutput=null` + `StandardError=null`，日志全丢）。
+     手工按 env 跑 jar 才拿到真错：
+     `No qualifying bean of type 'com.alibaba.cloud.nacos.NacosDiscoveryProperties'`。
+     根因：这几个服务要按服务名发现 `egova-admin-service`（env 里有 `--oauth2.client.discovery=true`），
+     但 env 只给了业务侧 `NACOS_*` 变量，缺 Spring Cloud 标准开关 → discovery 自动配置不生效。
+     修法（幂等）：给对应 `.env` 追加
+     ```
+     --SPRING_CLOUD_NACOS_DISCOVERY_ENABLED=true --SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR=<host>:8848
+     ```
+     再 `systemctl daemon-reload && restart`。skill 侧实现：`scripts/patch_env.py` +
+     `scripts/fix_oauth_discovery2.sh`（auto_deploy 的 H3 段自动跑）。
+     ⚠️ **改远端 env 千万不要用 `ssh ... "python3 - <<'PY' ... PY"` 这种嵌套 heredoc**——
+     PowerShell/bash/ssh 三层引号会把脚本吃掉，命令返回 0 但实际什么都没改（本轮踩了两次）。
+     一律「本地写 .py → `rrun.py stdin`/文件方式落到远端 → `python3 /root/x.py <envfile>`」。
+ 45. **`systemctl is-active` = active 不代表服务可用（2026-11-19）**：
+     服务在 restart 循环里，采样瞬间可能正好是 active；`NRestarts` 涨到 7-14 才是真相。
+     判定口径：`is-active` + `ss -lnt | grep :<port>` + `NRestarts` 三看，
+     只用 is-active 会把"一直崩"误判成"已启动"。
 
 ## 完成后对话回显模板
 
