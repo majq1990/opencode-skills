@@ -416,6 +416,20 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      判定改用**回读 hosts.yml 三台 IP 是否等于期望值**，不要依赖魔法字符串。
      ⚠️ 另注意：`all.yml` 的 `egova_license_url` 默认是空串，必须在渲染后**单独回读确认非空**，
      否则部署会因为 license 缺失而白跑一遍。
+ 43. **step3 不要模拟菜单按键，用官方非交互入口（2026-11-19 实测，血规则）**：
+     新版 install.sh 的「3 应用服务部署」会先走全局参数（出口 nginx IP → 1 → 1 → 1 → q），
+     再选产品线，然后进**依赖配置子菜单**（`1 mysql / 2 redis / 3 usercenter_redis / 4 nacos / y 确认 / q 退出`）。
+     老的 `3/1/1/1/q/3/2/1/y×40` 序列会在这里被吃掉，脚本在子菜单里无限循环，
+     日志只刷「mysql业务库还未选择依赖配置」，直到 timeout 被杀，**一条部署日志都不会产生**。
+     正确做法：用仓库自带的
+     ```bash
+     cd /egova/onekey_install/oneinstall_v2
+     setsid nohup env YES_COUNT=200 bash deploy_noninteractive.sh 2 1 > /root/deploy_ni.log 2>&1 &
+     ```
+     参数：产品线 `2`=麒舰平台微服务（3=业务平台微服务），部署方式 `1`=分布式。
+     判据看 `/egova/log/oneinstall/deploy_YYYYMMDD_*.log` 是否生成 + `run_deploy_bg.sh` 进程在跑。
+     ⚠️ 监控 flag 时**不要写 `cat flag || echo RUNNING`**——文件不存在会伪装成"正在跑"，
+     白等几小时。必须先判 `[ -f flag ]`，不存在就明确报 NOFLAG。
 
 ## 完成后对话回显模板
 

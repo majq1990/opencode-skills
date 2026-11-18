@@ -357,48 +357,15 @@ echo "[G3] 依赖预填（microservice_template → metadata）..."
 P "$N1" --cmd "cat > /root/fill_depends.txt" --input "$SCRIPT_DIR/fill_depends.txt" >/dev/null
 R "$N1" --cmd "bash /root/fill_depends.txt" 2>/dev/null | grep -E "FILLED=|STILL_MISS" | tail -3
 
-# step3：触发部署（全局参数出口 nginx 序列 + y 冗余确认）
-run_step 3 "3
-1
-1
-1
-q
-3
-2
-1
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y
-y" 900
+# step3：触发部署
+# 2026-11-19 教训：不要再靠「模拟菜单按键」驱动 step3 —— 新版菜单在「依赖配置子菜单」里循环，
+# 喂进去的 y 会被当成无效输入，白等到超时也部署不了。官方自带非交互入口：
+#   deploy_noninteractive.sh <产品线> <部署方式>    2=麒舰平台微服务 1=分布式
+# 它固定 3→产品线→部署方式，再灌 YES_COUNT 个 y，后台跑 run_deploy_bg.sh。
+echo "[G4] 用官方非交互入口触发部署（deploy_noninteractive.sh 2 1）..."
+R "$N1" --cmd "cd /egova/onekey_install/oneinstall_v2 && setsid nohup env YES_COUNT=200 bash deploy_noninteractive.sh 2 1 > /root/deploy_ni.log 2>&1 & sleep 20; pgrep -af '[i]nstall\.sh|[r]un_deploy_bg' | head -3" 2>/dev/null | head -5
+sleep 30
+R "$N1" --cmd "ls -t /egova/log/oneinstall/deploy_2026*.log 2>/dev/null | head -1" 2>/dev/null | tail -1
 
 # ---------- H 部署监控（规则5：只看日志，不修；上限 3H） ----------
 echo "[H] 监控后台部署（只读日志）..."
