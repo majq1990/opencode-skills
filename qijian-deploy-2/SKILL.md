@@ -458,6 +458,36 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      服务在 restart 循环里，采样瞬间可能正好是 active；`NRestarts` 涨到 8-9 才是真相。
      判定口径必须三看：`is-active` + `ss -lnt | grep :<port>` + `NRestarts`。
      另外 `pgrep -f catalina` 会匹配到自己的命令行，不能用来判断应用是否真起来。
+ 46. **自定义镜像 root 口令未知时，用阿里云「云助手」重置（2026-11-19 openEuler 实测，关键解法）**：
+     现象：新购 openEuler 镜像 SSH 全部 `Authentication failed`，但 sshd 明确允许 password；
+     `ModifyInstanceAttribute --Password` + `RebootInstance` **无效**（该镜像没 cloud-init，密码注入不生效）。
+     破解：走**云助手 RunCommand**，完全不依赖 SSH：
+     ```bash
+     aliyun ecs RunCommand --RegionId <region> --InstanceId.1 i-xxx --InstanceId.2 i-yyy \
+       --Type RunShellScript --Name reset-root-pwd \
+       --CommandContent "echo 'root:Egova@123' | chpasswd; \
+         sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config; \
+         sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; \
+         systemctl restart sshd"
+     aliyun ecs DescribeInvocationResults --RegionId <region> --InvokeId <InvokeId>
+     ```
+     ⚠️ `Output` 字段是 **base64**，必须 decode 才能读（正常会看到 `PWD_SET`）。
+     前提：镜像内含云助手 agent（openEuler 这套有）。三台实测 `Success rc=0`，随后 SSH 立即可用。
+ 47. **自定义镜像不一定预置 SSH 密钥（2026-11-19 openEuler 实测）**：
+     `[C] SSH 基础` 报 `SSH失败`，查 node1 `~/.ssh` 只有 `authorized_keys`/`known_hosts`，**没有 id_rsa** →
+     `cat ~/.ssh/id_rsa.pub` 拿到空串，互信必然失败。
+     修法：取公钥前先兜底生成
+     ```bash
+     [ -f ~/.ssh/id_rsa ] || ssh-keygen -t rsa -b 2048 -N '' -f ~/.ssh/id_rsa
+     ```
+     把 node1 公钥分发到 node2/3 时**不要用 sshpass**（镜像里没装），
+     用本机 `rrun.py stdin <host> --cmd "cat >> ~/.ssh/authorized_keys" --input key.pub` 更稳。
+     验证：`ssh -o BatchMode=yes root@<P2> hostname` 应返回 `qijian-node`。
+ 48. **openEuler 的 dl_v2 菜单（2026-11-19 实测）**：
+     一级 `4 = 欧拉`（1 CentOS / 2 Ubuntu / 3 银河麒麟 / 4 欧拉 / 5 UOS / 6 其他）→
+     二级 `1 = 欧拉 22.03` → 三级 `1 = x86` / `2 = ARM`。
+     即 **DL_MENU = 4/1/1**（`config/os_image_map.yml` 里旧的 `[4,1,2]` 是错的）。
+     探测方法：`printf '\n\n\n' | timeout 15 bash dl_v2.sh`，逐级回填看下一层菜单，不真下载。
 
 ## 完成后对话回显模板
 

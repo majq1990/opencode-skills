@@ -36,7 +36,7 @@ INSTANCE_NAME=${INSTANCE_NAME:-qijian-auto-$(date +%m%d)}
 # dl_v2 菜单前三行（OS→版本→架构）；切换 OS 时用环境变量覆盖
 DL_MENU_A=${DL_MENU_A:-3}; DL_MENU_B=${DL_MENU_B:-1}; DL_MENU_C=${DL_MENU_C:-1}
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-WORKDIR=/d/opencode/file/$(date +%F)
+WORKDIR=${WORKDIR:-/d/opencode/file/$(date +%F)}
 LOG=$WORKDIR/auto-deploy.log
 WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=6529f41717e2d0582db6d251c94a6bca7a1196eb8a029a0e9998975c57c245fc'
 T0=$(date +%s)
@@ -144,7 +144,7 @@ for ip in $N1 $N2 $N3; do
   R "$ip" --cmd "mkdir -p ~/.ssh && chmod 700 ~/.ssh; grep -qF '${PUB:20:40}' ~/.ssh/authorized_keys 2>/dev/null || echo '$PUB' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys" >/dev/null \
     || die SSH失败 "公钥分发 $ip"
 done
-N1PUB=$(R "$N1" --cmd "cat ~/.ssh/id_rsa.pub" 2>/dev/null | head -1)
+N1PUB=$(R "$N1" --cmd "[ -f ~/.ssh/id_rsa ] || ssh-keygen -t rsa -b 2048 -N '' -f ~/.ssh/id_rsa >/dev/null 2>&1; cat ~/.ssh/id_rsa.pub" 2>/dev/null | head -1)
 for ip in $N1 $N2 $N3; do R "$ip" --cmd "grep -qF '${N1PUB:20:40}' ~/.ssh/authorized_keys 2>/dev/null || echo '$N1PUB' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys" >/dev/null; done
 # known_hosts 自指/互指（Host key verification 拒绝是实测坑）
 R "$N1" --cmd "ssh-keyscan -T 5 $P1 $P2 $P3 2>/dev/null >> ~/.ssh/known_hosts; ssh -o StrictHostKeyChecking=no root@$P2 true && ssh -o StrictHostKeyChecking=no root@$P3 true && echo MESH_OK" \
@@ -226,12 +226,21 @@ done
 [ -z "$MISS_PKG" ] || die 资源下载失败 "env 组包缺失:$MISS_PKG（dl_v2 base_select 应为 2）"
 echo "下载完成（env 组三包齐）"; elapsed
 
-# ---------- E 部署工具初始化（官方 oneinstall_v2.sh：解压即完整性检查，坏包驱动删包重下） ----------
-echo "[E] 部署工具初始化（oneinstall_v2.sh，EOF 自动退出菜单）..."
+# ---------- E 部署工具初始化（异步发起 + 轮询，避免本地 SSH 读超时误判） ----------
+echo "[E] 部署工具初始化（oneinstall_v2.sh，异步执行）..."
 E_ROUND=0
 while true; do
-  R "$N1" --cmd "cd /root && timeout 1800 bash oneinstall_v2.sh < /dev/null > /root/init.log 2>&1; echo INIT_DONE; ls -d /egova/onekey_install/oneinstall_v2/install.sh && echo INIT_OK" \
-    | grep -q INIT_OK && break
+  R "$N1" --cmd "cd /root && setsid nohup timeout 1800 bash oneinstall_v2.sh < /dev/null > /root/init.log 2>&1 & sleep 5; echo E_LAUNCHED" 2>/dev/null | grep -q E_LAUNCHED && echo "  init 已发起"
+  E_IDLE=0
+  for i in $(seq 1 60); do
+    sleep 30
+    ST=$(R "$N1" --cmd "pgrep -f '[o]neinstall_v2\.sh' >/dev/null && echo RUN || echo IDLE" 2>/dev/null | grep -E 'RUN|IDLE' | head -1)
+    if [ "$ST" = "IDLE" ]; then E_IDLE=$((E_IDLE+1)); else E_IDLE=0; fi
+    # 连续两轮空闲 = 进程确已结束
+    [ "$E_IDLE" -ge 2 ] && break
+    [ $((i % 6)) -eq 0 ] && echo "  init 运行中（$(elapsed)）"
+  done
+  [ "$(R "$N1" --cmd "[ -f /egova/onekey_install/oneinstall_v2/install.sh ] && echo YES || echo NO" 2>/dev/null | grep -c YES)" = "1" ] && break
   FAIL_PKG=$(R "$N1" --cmd "grep '失败' /root/init.log 2>/dev/null | grep -o 'oneinstall_v2[^ ]*\.tar\.gz' | head -1" 2>/dev/null | grep tar.gz | head -1 || true)
   echo "[E] 初始化失败，坏包定位：${FAIL_PKG:-未知}（init.log 为准）"
   [ -z "${FAIL_PKG:-}" ] && die 初始化失败 "oneinstall_v2.sh 未产出 install.sh 且定位不到坏包（查看 /root/init.log 定位）"
@@ -315,13 +324,21 @@ echo "渲染完成（周五实际分配）"; elapsed
 #   step2 增服务器：子菜单 0=添加并执行免密；喂 q 会"输入错误"后核心转储
 #   step3 部署：先被强制跳全局参数（出口 nginx 未配置时）→ 1→1→1 选 node1 → q 退出 → 3 重进部署
 #           → 2→1→y×N（y 冗余确认，覆盖依赖配置各决策点）
-run_step() { # $1=步号 $2=输入 $3=超时秒
+run_step() { # $1=步号 $2=输入 $3=超时秒（异步发起 + 轮询进程，避免本地读超时误判）
   echo "[G] install step$1 ..."
   printf '%s\n' "$2" > "$WORKDIR/step$1.txt"
   P "$N1" --cmd "cat > /root/step$1.txt" --input "$WORKDIR/step$1.txt" >/dev/null
-  R "$N1" --cmd "cd /egova/onekey_install/oneinstall_v2 && printf \"\$(cat /root/step$1.txt)\" | timeout $3 bash install.sh > /root/step$1.log 2>&1; echo RC=\$?" 2>/dev/null | tail -1 > "$WORKDIR/step$1.rc"
-  RC=$(sed -n 's/RC=//p' "$WORKDIR/step$1.rc" | head -1)
-  echo "  step$1 rc=$RC（124=菜单 EOF 刷屏属正常；动作完成与否看独立产物验证）"
+  R "$N1" --cmd "cd /egova/onekey_install/oneinstall_v2 && setsid nohup timeout $3 bash install.sh < /root/step$1.txt > /root/step$1.log 2>&1 & sleep 5; pgrep -f '[i]nstall\.sh' >/dev/null && echo LAUNCHED || echo NOT_STARTED" 2>/dev/null | grep -E 'LAUNCHED|NOT_STARTED' | head -1 | sed "s/^/  step$1 /"
+  local idle=0 i
+  for i in $(seq 1 100); do
+    sleep 30
+    local st
+    st=$(R "$N1" --cmd "pgrep -f '[i]nstall\.sh' >/dev/null && echo RUN || echo IDLE" 2>/dev/null | grep -E 'RUN|IDLE' | head -1)
+    if [ "$st" = "IDLE" ]; then idle=$((idle+1)); else idle=0; fi
+    [ "$idle" -ge 2 ] && break
+    [ $((i % 4)) -eq 0 ] && echo "  step$1 运行中（$(elapsed)）"
+  done
+  echo "  step$1 结束（$(elapsed)）"
   elapsed
 }
 YUM_PORT=7777
