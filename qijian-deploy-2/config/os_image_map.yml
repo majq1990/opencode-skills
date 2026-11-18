@@ -1,41 +1,61 @@
-# OS 鍒悕 鈫?闀滃儚锛堟寜鍖猴級 鈫?dl_v2.sh 鑿滃崟杈撳叆 鏄犲皠
+# OS 别名 → 镜像（按区） → dl_v2.sh 菜单输入 映射
 #
-# 宸ヤ綔娴侊細
-#   鐢ㄦ埛缁?鎿嶄綔绯荤粺鐗堟湰"锛堝 "kylin V10 SP3 x86"锛?#   鈫?aliases 鍖归厤鍒版煇涓?OS key
-#   鈫?鎸?region 閫?ImageId锛堥粯璁?cn-beijing锛?#   鈫?dl_v2_menu 鎻愪緵闃舵 3 鐨勫墠 3 琛岃緭鍏?#   鈫?鍚堝苟 dl_v2_input_template 鐢熸垚瀹屾暣 10 琛岃緭鍏ュ簭鍒?#
-# 娉ㄦ剰锛?#   - 鏋舵瀯/鏈嶅姟鑿滃崟宸叉寜 2026-11-06 瀹炴祴淇锛歛rch 1=x86 / 2=arm锛涙湇鍔＄被鍨?1=V14鏍囧噯鍩庣銆?=楹掕埌骞冲彴寰湇鍔★紙閫?1 浼氫笅閿欐垚 V14 鍖呴泦锛侊級
-#   - 楹掕埌锛坰cript_select=2锛変笉寮?web 鐗堟湰鑿滃崟锛寃eb_version_select 绌烘椂榛樿 WEB_VERS[0]=release720
-#   - CentOS 7.9 鑷畾涔夐暅鍍忛兘鏄凡鐗瑰寲涓氬姟闀滃儚锛岃窇楹掕埌鏍堝缓璁€夊叕鍏遍暅鍍忔垨閲嶈
+# 工作流：
+#   用户给"操作系统版本"（如 "kylin V10 SP3 x86"）
+#   → aliases 匹配到某个 OS key
+#   → 按 region 选 ImageId（默认 cn-beijing）
+#   → dl_v2_menu 提供阶段 3 的前 3 行输入
+#   → 合并 dl_v2_input_template 生成完整 10 行输入序列
 #
-# 鈽?闀滃儚娓呭崟鏈€鍚庝竴娆″埛鏂帮細2026-11-18锛坅liyun ecs DescribeImages --ImageOwnerAlias self锛宑n-beijing + cn-wulanchabu 鍚?100 鏉★級
-#   鍒锋柊鑴氭湰锛欴:/opencode/file/2026-11-18/refresh_images.py锛堜骇鐗?images_self.json锛?#   鏈疆鍒锋柊瑕佺偣锛?#     1. openEuler 22.03 SP3 瀹樻柟鍙湁 cn-beijing 鏈夛紙m-2zejfb04k51sz319jfkz锛夛紝涔屽叞瀵熷竷鍘熺己澶?#        鈫?宸?CopyImage 鍒颁箤鍏板療甯冿細m-0jlb12h635tsd4ctcmsz锛?026-11-18 澶嶅埗锛岀敤浜?license 鍐呯綉鍙揪锛?#     2. 浠ヤ笅鏃?ID 鍦ㄨ嚜鍔╅暅鍍忛噷宸蹭笉瀛樺湪锛屽凡浠庢槧灏勪腑绉婚櫎锛?#        kylin sp2 x86 m-2zedkh03c8ya77q74u6w銆乷e22 x86 m-2zebxvvlhhlzc1gz7g7w銆?#        kylin v11 arm m-0jl2z1197ubufxclgyr8銆乷e22 sp3 澶囩敤 m-2ze9td3gmh8icpfcjya2銆?#        uos1060a 澶囩敤 m-2zehpyonkxarf558mhbm銆乧entos 7.9 cn-beijing 鍏ㄩ儴鏃?ID
-#     3. 涔屽叞瀵熷竷 centos 7.9 鐜板瓨鍙敤锛歬8s work / 鐢ㄦ埛涓績 / 缁熶竴鍑哄彛 / k8s master / dex-gaoji
+# 注意：
+#   - 架构/服务菜单已按 2026-11-06 实测修正：arch 1=x86 / 2=arm；服务类型 1=V14标准城管、2=麒舰平台微服务（选 1 会下错成 V14 包集！）
+#   - 麒舰（script_select=2）不弹 web 版本菜单，web_version_select 空时默认 WEB_VERS[0]=release720
+#   - CentOS 7.9 自定义镜像都是已特化业务镜像，跑麒舰栈建议选公共镜像或重装
+#
+# ★ 镜像清单最后一次刷新：2026-11-18（aliyun ecs DescribeImages --ImageOwnerAlias self，cn-beijing + cn-wulanchabu 各 100 条）
+#   刷新脚本：D:/opencode/file/2026-11-18/refresh_images.py（产物 images_self.json）
+#   本轮刷新要点：
+#     1. openEuler 22.03 SP3 官方只有 cn-beijing 有（m-2zejfb04k51sz319jfkz），乌兰察布原缺失
+#        → 已 CopyImage 到乌兰察布：m-0jlb12h635tsd4ctcmsz（2026-11-18 复制，用于 license 内网可达）
+#     2. 以下旧 ID 在自助镜像里已不存在，已从映射中移除：
+#        kylin sp2 x86 m-2zedkh03c8ya77q74u6w、oe22 x86 m-2zebxvvlhhlzc1gz7g7w、
+#        kylin v11 arm m-0jl2z1197ubufxclgyr8、oe22 sp3 备用 m-2ze9td3gmh8icpfcjya2、
+#        uos1060a 备用 m-2zehpyonkxarf558mhbm、centos 7.9 cn-beijing 全部旧 ID
+#     3. 乌兰察布 centos 7.9 现存可用：k8s work / 用户中心 / 统一出口 / k8s master / dex-gaoji
 
 default_region: cn-beijing
 default_os: kylin_v10_sp3_x86
 
-# 瀹屾暣 dl_v2.sh 浜や簰杈撳叆搴忓垪鏋勯€犺鍒欙細
-# line 1-3  鈫?dl_v2_menu锛堝悇 OS 鐙珛锛?# line 4    鈫?base_select
-# line 5    鈫?script_select
-# line 6    鈫?web_ver锛堢┖琛岋紱浠?script_select=1/V14 浼氬脊姝よ彍鍗曪紝楹掕埌涓嶅脊锛?# line 7-9  鈫?account / password / project
-# line 10   鈫?web_app_select锛堝簲瀵?ini 鍚?'-' 瑙﹀彂瀛愯彍鍗曠殑棰濆纭锛?dl_v2_input_template:
-  base_select: 2       # 2 = 鍚?env/repo
-  script_select: 2     # 2 = 楹掕埌骞冲彴寰湇鍔★紙1 = V14 鏅轰俊浜戞爣鍑嗭紝鍕块€夐敊锛侊級
-  web_ver: ""          # 楹掕埌涓嶅脊鐗堟湰鑿滃崟锛岄粯璁?release720锛堝綋鍓嶅敮涓€鐗堟湰锛?  account: majianquan
+# 完整 dl_v2.sh 交互输入序列构造规则：
+# line 1-3  ← dl_v2_menu（各 OS 独立）
+# line 4    ← base_select
+# line 5    ← script_select
+# line 6    ← web_ver（空行；仅 script_select=1/V14 会弹此菜单，麒舰不弹）
+# line 7-9  ← account / password / project
+# line 10   ← web_app_select（应对 ini 含 '-' 触发子菜单的额外确认）
+dl_v2_input_template:
+  base_select: 2       # 2 = 含 env/repo
+  script_select: 2     # 2 = 麒舰平台微服务（1 = V14 智信云标准，勿选错！）
+  web_ver: ""          # 麒舰不弹版本菜单，默认 release720（当前唯一版本）
+  account: majianquan
   password: Egova@123
   project: faq
-  web_app_select: 0    # 0 = 鍏ㄩ€夛紙[dataflow-姣曞崌閲囬泦] 鍚?'-' 浼氳Е鍙戝瓙鑿滃崟锛?
-# OS 瀹氫箟
+  web_app_select: 0    # 0 = 全选（[dataflow-毕升采集] 含 '-' 会触发子菜单）
+
+# OS 定义
 operating_systems:
 
   kylin_v10_sp3_x86:
-    aliases: ["楹掗簾 V10 SP3 x86", "kylin V10 SP3", "kylin V10 SP3 x86", "閾舵渤楹掗簾 V10 SP3", "kylinv10sp3"]
-    dl_v2_menu: [3, 1, 1]     # 閾舵渤楹掗簾 鈫?V10 SP3 鈫?x86锛?026-11-06 瀹炴祴锛歛rch 1=x86锛?    images:
-      cn-beijing: m-2ze1eyekppxowe73c3g7      # kylinv10-sp3-amd64-淇敼鍚?      cn-wulanchabu: m-0jl4fem5xgqm8roo9hhq   # kylin_v10_amd64_淇敼鍚?    verified: true
+    aliases: ["麒麟 V10 SP3 x86", "kylin V10 SP3", "kylin V10 SP3 x86", "银河麒麟 V10 SP3", "kylinv10sp3"]
+    dl_v2_menu: [3, 1, 1]     # 银河麒麟 → V10 SP3 → x86（2026-11-06 实测：arch 1=x86）
+    images:
+      cn-beijing: m-2ze1eyekppxowe73c3g7      # kylinv10-sp3-amd64-修改后
+      cn-wulanchabu: m-0jl4fem5xgqm8roo9hhq   # kylin_v10_amd64_修改后
+    verified: true
     refreshed: 2026-11-18
 
   kylin_v10_sp3_arm:
-    aliases: ["楹掗簾 V10 SP3 arm", "kylin V10 SP3 aarch64"]
+    aliases: ["麒麟 V10 SP3 arm", "kylin V10 SP3 aarch64"]
     dl_v2_menu: [3, 1, 1]
     images:
       cn-beijing: m-2zehu0jx6c7q8lad2hlu     # Kylin-Server-V10-SP3-arm
@@ -43,7 +63,7 @@ operating_systems:
     refreshed: 2026-11-18
 
   kylin_v10_sp2_arm:
-    aliases: ["楹掗簾 V10 SP2 arm"]
+    aliases: ["麒麟 V10 SP2 arm"]
     dl_v2_menu: [3, 1, 1]
     images:
       cn-beijing: m-2ze9ffpkb4ub5hpydgm3     # kylin-server-V10-sp2-arm64
@@ -51,34 +71,40 @@ operating_systems:
     refreshed: 2026-11-18
 
   kylin_v11_x86:
-    aliases: ["楹掗簾 V11 x86", "kylin V11", "kylin V11 x86"]
+    aliases: ["麒麟 V11 x86", "kylin V11", "kylin V11 x86"]
     dl_v2_menu: [3, 2, 2]
     images:
-      cn-beijing: m-2ze0a20l9jhmopm4dy7z     # kylin_v11_amd64_淇敼鍚?      cn-wulanchabu: m-0jlhgu3f9jvs80d8elic  # kylin_v11_amd64_淇敼鍚?    verified: false
+      cn-beijing: m-2ze0a20l9jhmopm4dy7z     # kylin_v11_amd64_修改后
+      cn-wulanchabu: m-0jlhgu3f9jvs80d8elic  # kylin_v11_amd64_修改后
+    verified: false
     refreshed: 2026-11-18
 
   openeuler_22_03_x86:
-    aliases: ["openEuler 22.03 x86", "娆ф媺 22.03 x86", "oe22 x86", "openEuler 22.03 LTS x86"]
+    aliases: ["openEuler 22.03 x86", "欧拉 22.03 x86", "oe22 x86", "openEuler 22.03 LTS x86"]
     dl_v2_menu: [4, 1, 1]
     images:
-      cn-wulanchabu: m-0jlc2p0sr0pd7w3l1jq0  # openEuler-22.03-LTS-x86_64-qijian锛圠TS锛岄潪 SP3锛?    verified: false
+      cn-wulanchabu: m-0jlc2p0sr0pd7w3l1jq0  # openEuler-22.03-LTS-x86_64-qijian（LTS，非 SP3）
+    verified: false
     refreshed: 2026-11-18
-    notes: "cn-beijing 鏃?LTS 鐗堣嚜鍔╅暅鍍忥紱涔屽叞瀵熷竷姝ら暅鍍忓凡楠岃瘉鍙噰璐?
+    notes: "cn-beijing 无 LTS 版自助镜像；乌兰察布此镜像已验证可采购"
 
   openeuler_22_03_sp3_x86:
-    aliases: ["openEuler 22.03 SP3 x86", "娆ф媺 22.03 SP3", "openEuler-22.03-LTS-SP3-x86_64", "oe2203sp3"]
+    aliases: ["openEuler 22.03 SP3 x86", "欧拉 22.03 SP3", "openEuler-22.03-LTS-SP3-x86_64", "oe2203sp3"]
     dl_v2_menu: [4, 1, 1]
     images:
-      cn-beijing: m-2zejfb04k51sz319jfkz      # openEuler-22.03-LTS-SP3-x86_64--淇敼鍚?      cn-wulanchabu: m-0jlb12h635tsd4ctcmsz   # 鍚屼笂闀滃儚 2026-11-18 CopyImage 鍒版湰鍖?    verified: false
+      cn-beijing: m-2zejfb04k51sz319jfkz      # openEuler-22.03-LTS-SP3-x86_64--修改后
+      cn-wulanchabu: m-0jlb12h635tsd4ctcmsz   # 同上镜像 2026-11-18 CopyImage 到本区
+    verified: false
     refreshed: 2026-11-18
-    notes: "瀹樻柟鍙湁 cn-beijing锛涗箤鍏板療甯冮偅浠芥槸 11-18 澶嶅埗浠讹紝鐢ㄤ簬 license(172.21.133.146) 鍐呯綉鍙揪"
+    notes: "官方只有 cn-beijing；乌兰察布那份是 11-18 复制件，用于 license(172.21.133.146) 内网可达"
 
   openeuler_24_03_arm:
     aliases: ["openEuler 24.03 arm"]
     dl_v2_menu: [4, 2, 1]
     images:
-      cn-beijing: m-2ze8w05w50xt6v4zulbx     # openEuler-24.03-LTS-aarch64-淇敼鍚?    verified: false
-    notes: "24.03 鍦?dl_v2 鏄惁鏈夌嫭绔嬪瓙鑿滃崟鏈獙璇侊紱楹掕埌鏍堝彲鑳戒笉鍏煎"
+      cn-beijing: m-2ze8w05w50xt6v4zulbx     # openEuler-24.03-LTS-aarch64-修改后
+    verified: false
+    notes: "24.03 在 dl_v2 是否有独立子菜单未验证；麒舰栈可能不兼容"
     refreshed: 2026-11-18
 
   uos_20_1060a_x86:
@@ -93,29 +119,33 @@ operating_systems:
     aliases: ["UOS 20-1060e x86", "UOS 1060e"]
     dl_v2_menu: [5, 2, 2]
     images:
-      cn-beijing: m-2zeabncvie959om9c366     # uos20.1060e.20230606.amd64_淇敼鍚?    verified: false
+      cn-beijing: m-2zeabncvie959om9c366     # uos20.1060e.20230606.amd64_修改后
+    verified: false
     refreshed: 2026-11-18
 
   uos_20_1060e_arm:
     aliases: ["UOS 20-1060e arm"]
     dl_v2_menu: [5, 2, 1]
     images:
-      cn-beijing: m-2zeadf6n0zljw1vdzggg     # uos-server-20-1060e-arm64锛?0G锛?    verified: false
+      cn-beijing: m-2zeadf6n0zljw1vdzggg     # uos-server-20-1060e-arm64（50G）
+    verified: false
     refreshed: 2026-11-18
 
   uos_20_1070a_x86:
     aliases: ["UOS 20-1070a x86", "UOS 1070a"]
     dl_v2_menu: [5, 3, 2]
     images:
-      cn-beijing: m-2ze8evnkq7t348bs34n6     # uos1070a_amd64_淇敼鍚?    verified: false
+      cn-beijing: m-2ze8evnkq7t348bs34n6     # uos1070a_amd64_修改后
+    verified: false
     refreshed: 2026-11-18
 
   uos_20_1070a_arm:
     aliases: ["UOS 20-1070a arm"]
     dl_v2_menu: [5, 3, 1]
     images:
-      cn-beijing: m-2ze6loodapa82m4jmquf     # uos1070a_arm64_淇敼鍚?    verified: false
-    notes: "explore 鏂囨。璇?1070a 浠?x86锛屼絾鏈?arm 闀滃儚锛岄娆￠渶楠岃瘉 dl_v2 鏀寔"
+      cn-beijing: m-2ze6loodapa82m4jmquf     # uos1070a_arm64_修改后
+    verified: false
+    notes: "explore 文档说 1070a 仅 x86，但有 arm 镜像，首次需验证 dl_v2 支持"
     refreshed: 2026-11-18
 
   centos_7_9_x86:
@@ -124,29 +154,31 @@ operating_systems:
     images:
       cn-wulanchabu:
         - m-0jlaaqaxef1v3o33686n      # dex-gaoji
-        - m-0jl22vozu97jj96wru8i      # k8s瀹炴搷work鑺傜偣-new
-        - m-0jliv0gvwk5ehxz4nx76      # 鎶€鏈粡鐞嗚璇?鐢ㄦ埛涓績
-        - m-0jl7rgdnkdly8mvx8to8      # 鎶€鏈粡鐞嗚璇?缁熶竴鍑哄彛
-        - m-0jl9rw1qeefufy7gf0ty      # k8s瀹炴搷master鑺傜偣
+        - m-0jl22vozu97jj96wru8i      # k8s实操work节点-new
+        - m-0jliv0gvwk5ehxz4nx76      # 技术经理认证-用户中心
+        - m-0jl7rgdnkdly8mvx8to8      # 技术经理认证-统一出口
+        - m-0jl9rw1qeefufy7gf0ty      # k8s实操master节点
     verified: false
-    notes: "鎵€鏈夎嚜瀹氫箟 CentOS 7.9 閮芥槸宸茬壒鍖栦笟鍔￠暅鍍忥紝璺戠函鍑€楹掕埌鏍堝缓璁敤鍏叡闀滃儚 centos_7_9_x64_20G_alibase_*.vhd"
+    notes: "所有自定义 CentOS 7.9 都是已特化业务镜像，跑纯净麒舰栈建议用公共镜像 centos_7_9_x64_20G_alibase_*.vhd"
     refreshed: 2026-11-18
 
-# 鐗规畩鐢ㄩ€旈暅鍍忥紙闈?OS 鍒嗙被锛屼粎渚涚敤鎴锋槑纭寚鍚嶆椂浣跨敤锛?special_purpose_images:
+# 特殊用途镜像（非 OS 分类，仅供用户明确指名时使用）
+special_purpose_images:
   cn-beijing:
-    m-2zedcgvb03la4m6ii7yx: "qijiankaohe103_1201锛堥簰鑸拌€冩牳鐗瑰寲锛?
-    m-2ze8uf9aa8gqa4meyk37: "鎮熺┖瀹炴搷鐜"
-    m-2zedix3uaqew0oietuix: "楹掕埌璁よ瘉1224"
+    m-2zedcgvb03la4m6ii7yx: "qijiankaohe103_1201（麒舰考核特化）"
+    m-2ze8uf9aa8gqa4meyk37: "悟空实操环境"
+    m-2zedix3uaqew0oietuix: "麒舰认证1224"
   cn-wulanchabu:
-    m-0jlc1bgqkfq98jvp204t: "linglong涓撳璁よ瘉锛?0G锛?
-    m-0jl7evfu3bqjjli74ofj: "qijiankaohe103_1201锛?0G锛?
+    m-0jlc1bgqkfq98jvp204t: "linglong专家认证（80G）"
+    m-0jl7evfu3bqjjli74ofj: "qijiankaohe103_1201（80G）"
     m-0jlc2p0sr0pd7w3l1jq0: "openEuler-22.03-LTS-x86_64-qijian"
-    m-0jlb12h635tsd4ctcmsz: "openEuler-22.03-LTS-SP3-x86_64锛?1-18 澶嶅埗浠讹級"
-    m-0jlafwqq03tbtoerkiep: "鎮熺┖瀹炴搷鐜-2025骞?1鏈?
-    m-0jlfq5370vfv4mwci42v: "k8s-soft鐜"
+    m-0jlb12h635tsd4ctcmsz: "openEuler-22.03-LTS-SP3-x86_64（11-18 复制件）"
+    m-0jlafwqq03tbtoerkiep: "悟空实操环境-2025年11月"
+    m-0jlfq5370vfv4mwci42v: "k8s-soft环境"
 
-# 宸茬煡涓嶇‘瀹氶」锛堟瘡鍙戠幇涓€涓氨浠?verified:false 鎺ㄥ悜 true锛屾垨淇 dl_v2_menu锛?known_quirks:
-  - "鏋舵瀯鑿滃崟 1/2 鐨勫惈涔夛紙arm vs x86锛夋湭鏂囨。鍖栥€傚疄娴?kylin V10 SP3 x86 鐢?3鈫?鈫? 鎴愬姛锛涘叾浠?OS 棣栨璺戝墠闇€ ssh node1 鎵嬪伐璺戜竴娆?dl_v2.sh 鏍稿"
-  - "openEuler SP3 涓?LTS 鍦?dl_v2 鑿滃崟鏄惁鍚屼竴璺緞鏈獙璇侊紙鏄犲皠閲岄兘鍐?4/1/2锛?
-  - "openEuler 24.03 / UOS 1070a arm 鐨?dl_v2 鏀寔鎯呭喌鏈獙璇?
-  - "闀滃儚娓呭崟鐜板凡鍙傛暟鍖栧埌 2026-11-18 瀹炴煡缁撴灉锛涙柊鍔犻暅鍍忓悗蹇呴』閲嶈窇 refresh_images.py 鍥炲啓鏈枃浠?
+# 已知不确定项（每发现一个就从 verified:false 推向 true，或修正 dl_v2_menu）
+known_quirks:
+  - "架构菜单 1/2 的含义（arm vs x86）未文档化。实测 kylin V10 SP3 x86 用 3→1→1 成功；其他 OS 首次跑前需 ssh node1 手工跑一次 dl_v2.sh 核对"
+  - "openEuler SP3 与 LTS 在 dl_v2 菜单是否同一路径未验证（映射里都写 4/1/2）"
+  - "openEuler 24.03 / UOS 1070a arm 的 dl_v2 支持情况未验证"
+  - "镜像清单现已参数化到 2026-11-18 实查结果；新加镜像后必须重跑 refresh_images.py 回写本文件"
