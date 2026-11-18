@@ -6,7 +6,8 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 # 麒舰微服务栈一键部署 Skill
 
-> **版本**：v1.5.6（2026-11-18：新增 `scripts/acc_verify.sh` 权威验收；补 pitfall 31-35：nacos namespaceId / NETTY_PORT / list-units 单元名 / CRLF / 验收脚本误报）
+> **版本**：v1.5.7（2026-11-19：无人值守加固——install 步骤异步轮询 / Tomcat -security 修复 / 渲染容错 / 镜像清单刷新；补 pitfall 38-42）
+> 　v1.5.6（2026-11-18：新增 `scripts/acc_verify.sh` 权威验收；补 pitfall 31-35：nacos namespaceId / NETTY_PORT / list-units 单元名 / CRLF / 验收脚本误报）
 > **最近一次成功部署**：2026-11-10（乌兰察布 C 区，麒麟 V10 SP3 x86，3 节点 8U32G；入口 `/eurbanpro/index.html` HTTP 200）
 > **注意**：本 skill 用于麒舰考核/测试环境快速搭建。生产环境部署走独立流程。
 
@@ -382,6 +383,39 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
        老代码删 `standalone-data/db.lck` → 永远删不到，服务端残留锁起不来。
        修法：`find ... -name 'db.lck' -o -name 'dbex.lck' -delete`，判据改「接口不通才清」。
     验证口径：健康态重跑应 `changed≈11`（跳过安装）；停容器后重跑应 `changed≈23`（重入安装）且 8848=200。
+ 38. **长命令阻塞读超时会被误判为失败（2026-11-19 实测，血规则）**：
+     `rrun.py exec` 内部 `out.read()` 要读到 EOF 才返回，`exec_command(timeout=3600)` 一旦触发
+     就抛 `paramiko.buffered_pipe.PipeTimeout`，本地脚本把它当成失败 `die`，
+     但**服务端其实已经把活干完了**（实测：E 步 init 判失败，回头查 `install.sh` 已就位、`/egova` 55G）。
+     正确姿势：install.sh 的 0/1/2/3 全部改成
+     `setsid nohup timeout N bash install.sh < /root/sN.txt > /root/sN.log 2>&1 &` 异步发起，
+     再用 `pgrep -f '[i]nstall\.sh'` 轮询「进程是否结束」，最后用**产物判据**确认（repo 目录 / ansible 版本 / 免密 / deploy.flag），
+     永远不要用「本地命令返回码」当作服务端成败依据。参考实现：`scripts/phase_G_onward.sh`
+ 39. **Tomcat 传统应用在 `-security` 下全部起不来（2026-11-19 实测）**：
+     `startup.sh` 写死 `catalina.sh start -security`，SecurityManager 依次拒绝
+     `PropertyPermission "*" "read,write"`（Spring `WebUtils.setWebAppRootSystemProperty`）、
+     `RuntimePermission "getClassLoader"`（log4j2）、`getenv.*` → 上下文启动失败 → 单元退出。
+     逐项补权限不收敛。修法：`catalina.policy` 末尾追加 `grant { permission java.security.AllPermission; };`（测试环境），
+     或把 `-security` 从 startup.sh 去掉。部署后必须自查 6 个单元：
+     `systemctl is-active tomcat-{MIS,MF,UMA,GIS,SG,other}` + `ss -lnt` 端口双确认。
+     ⚠️ `pgrep -f catalina` 会匹配到自己的命令行，不能用来判断应用是否真起来。
+ 40. **tomcat-other 的 8080 Connector 会跟出口 nginx 抢端口（2026-11-19 实测）**：
+     同机 nginx 已占 8080，tomcat-other 仍保留 `port="8080"` 的 Connector → 绑定失败，
+     表现为 18081 端口在听但 `curl` 一直 000（连接建立却无响应）。
+     修法：用 Python 正则**整块删除** `<Connector executor="tomcatThreadPool" port="8080" .../>`。
+     ⚠️ 不要用 shell 手工加 `<!-- -->` 注释：会插出 `--`，XML 直接报
+     `SAXParseException: 注释中不能包含字符串 "--"`，整个 server.xml 起不来。
+ 41. **IMserver 应用没挂进 tomcat（2026-11-19 实测）**：
+     `biz_type=other` 的 IMserver 解压在 `/egova/web/IMserver`，但 `tomcat-other/webapps` 里没有对应 entry，
+     部署摘要却报 success。修法：`ln -s /egova/web/IMserver /egova/tomcat-other/webapps/IMserver`（属主 egova），
+     重启后 `/IMserver/` 应 200。
+ 42. **渲染阶段用 `set -e` 会误杀整轮（2026-11-19 实测）**：
+     `render.friday.txt` 里任一 `yq` 失败（版本新增/删除 key 很常见）都会让渲染脚本提前退出，
+     `grep -q RENDER_OK` 判定失败 → 整轮 `die`，而服务端其实还能继续部署。
+     修法：渲染脚本去掉 `set -e`，逐条 `try` 统计 `RENDER_ERRS`；
+     判定改用**回读 hosts.yml 三台 IP 是否等于期望值**，不要依赖魔法字符串。
+     ⚠️ 另注意：`all.yml` 的 `egova_license_url` 默认是空串，必须在渲染后**单独回读确认非空**，
+     否则部署会因为 license 缺失而白跑一遍。
 
 ## 完成后对话回显模板
 
