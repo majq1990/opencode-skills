@@ -21,15 +21,20 @@
 #   - 完整性由 E 步解压兜底：E 挂则从 init.log 抠坏包名删包重下（最多 2 轮）；wait_dl() 内层等待 D/E 共用
 set -uo pipefail
 
-REGION=cn-wulanchabu; ZONE=cn-wulanchabu-c
-IMAGE=m-0jl4fem5xgqm8roo9hhq
-VSW=vsw-0jlfj7todyuefm058cws1
-SG=sg-0jl01sye88jzlm50c89d
-TYPE=ecs.e-c1m4.2xlarge
+REGION=${REGION:-cn-wulanchabu}; ZONE=${ZONE:-cn-wulanchabu-c}
+IMAGE=${IMAGE:-m-0jl4fem5xgqm8roo9hhq}
+VSW=${VSW:-vsw-0jlfj7todyuefm058cws1}
+SG=${SG:-sg-0jl01sye88jzlm50c89d}
+TYPE=${TYPE:-ecs.e-c1m4.2xlarge}
 ROOT_PASS='Egova@123'
-LICENSE='172.21.133.146:11113'
-PROJECT=faq
-DISK=200; NODES=3
+LICENSE=${LICENSE:-172.21.133.146:11113}
+PROJECT=${PROJECT:-faq}
+DISK=${DISK:-200}; NODES=${NODES:-3}
+# 自动释放（北京时间 ISO 转 UTC；空=不设）例：AUTORELEASE=2026-11-19T12:00:00Z（=11-19 20:00 北京）
+AUTORELEASE=${AUTORELEASE:-}
+INSTANCE_NAME=${INSTANCE_NAME:-qijian-auto-$(date +%m%d)}
+# dl_v2 菜单前三行（OS→版本→架构）；切换 OS 时用环境变量覆盖
+DL_MENU_A=${DL_MENU_A:-3}; DL_MENU_B=${DL_MENU_B:-1}; DL_MENU_C=${DL_MENU_C:-1}
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR=/d/opencode/file/$(date +%F)
 LOG=$WORKDIR/auto-deploy.log
@@ -96,11 +101,20 @@ IDS=$(aliyun ecs RunInstances \
   --InternetMaxBandwidthOut 100 --InternetChargeType PayByTraffic \
   --InstanceChargeType PostPaid --SpotStrategy SpotAsPriceGo --SpotDuration 0 \
   --Password "$ROOT_PASS" --Amount "$NODES" \
-  --HostName qijian-node --InstanceName "qijian-auto-$(date +%m%d)" \
+  --HostName qijian-node --InstanceName "$INSTANCE_NAME" \
   | python -c 'import json,sys; print(" ".join(json.load(sys.stdin)["InstanceIdSets"]["InstanceIdSet"]))')
 [ -n "$IDS" ] || die 采购失败 "RunInstances 无返回"
 echo "实例: $IDS"; echo "$IDS" > "$WORKDIR/instance-ids.txt"
 for id in $IDS; do aliyun ecs AllocatePublicIpAddress --RegionId "$REGION" --InstanceId "$id" >/dev/null 2>&1 || true; done
+# 自动释放：采购完立刻设，避免忘记（失败不阻断，但会记录并推送）
+if [ -n "$AUTORELEASE" ]; then
+  echo "[B] 设置自动释放：$AUTORELEASE"
+  for id in $IDS; do
+    aliyun ecs ModifyInstanceAutoReleaseTime --RegionId "$REGION" --InstanceId "$id" \
+      --AutoReleaseTime "$AUTORELEASE" >/dev/null 2>&1 \
+      && echo "  $id → $AUTORELEASE" || echo "  ⚠️ $id 设置失败"
+  done
+fi
 for i in $(seq 1 40); do
   ST=$(aliyun ecs DescribeInstanceAttribute --RegionId "$REGION" --InstanceId "${IDS%% *}" \
     | python -c 'import json,sys; print(json.load(sys.stdin)["Status"])' 2>/dev/null || echo Pending)
@@ -158,7 +172,8 @@ P "$N1" --cmd "cat > /root/.wgetrc" --input "$WORKDIR/wgetrc" >/dev/null
 # 菜单顺序（源码级确认）：OS→版本→架构(1=x86/2=arm)→base_select→script_select
 # 第 4 位 base_select=2（base+env-base 全量）：缺它则 env-common-bin(zookeeper/kafka)、
 # env-tools-script(lua-resty)、env-security-toolbox 三包不下载，部署必挂（2026-11-08 教训）
-printf '3\n1\n1\n2\n2\n\nmajianquan\nEgova@123\n%s\n0\n' "$PROJECT" > "$WORKDIR/dl_input.txt"
+printf '%s\n' "$DL_MENU_A" "$DL_MENU_B" "$DL_MENU_C" > "$WORKDIR/dl_input.txt"
+printf '2\n2\n\nmajianquan\nEgova@123\n%s\n0\n' "$PROJECT" >> "$WORKDIR/dl_input.txt"
 P "$N1" --cmd "cat > /root/dl_input.txt" --input "$WORKDIR/dl_input.txt" >/dev/null
 # 官方 dl_v2.sh 前台执行；SSH 断连风险用本地后台承接（远端前台保证 stdin 正常）
 launch_dl
@@ -247,18 +262,21 @@ printf 'P1=%s\nP2=%s\nP3=%s\nLICENSE=%s\n' "$P1" "$P2" "$P3" "$LICENSE" > "$WORK
 cat > "$WORKDIR/render.friday.txt" << REND
 #!/usr/bin/env bash
 # 渲染 — 按 2026-11-06 周五实际部署数据
-set -e
+# 注意：故意不用 set -e —— install.sh 的 inventory 会随版本增删 key，
+#       单个 yq 失败不应中断整轮渲染（2026-11-17 教训：set -e 让渲染提前退出但服务端部署照样在跑）
 export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH
 OI=/egova/onekey_install/oneinstall_v2
 INV=\$OI/ansible/inventory
 ALL=\$OI/ansible/group_vars/all.yml
 . /egova/render.env
-yq -i '.all.hosts.node1.ansible_ssh_host = "'"$P1"'"' \$INV/hosts.yml
-yq -i '.all.hosts.node2.ansible_ssh_host = "'"$P2"'"' \$INV/hosts.yml
-yq -i '.all.hosts.node3.ansible_ssh_host = "'"$P3"'"' \$INV/hosts.yml
-yq -i '.all.hosts.node1.ansible_ssh_port = "22"' \$INV/hosts.yml
-yq -i '.all.hosts.node2.ansible_ssh_port = "22"' \$INV/hosts.yml
-yq -i '.all.hosts.node3.ansible_ssh_port = "22"' \$INV/hosts.yml
+ERRS=0
+try() { "\$@" 2>/dev/null || ERRS=\$((ERRS+1)); }
+try yq -i '.all.hosts.node1.ansible_ssh_host = "'"$P1"'"' \$INV/hosts.yml
+try yq -i '.all.hosts.node2.ansible_ssh_host = "'"$P2"'"' \$INV/hosts.yml
+try yq -i '.all.hosts.node3.ansible_ssh_host = "'"$P3"'"' \$INV/hosts.yml
+try yq -i '.all.hosts.node1.ansible_ssh_port = "22"' \$INV/hosts.yml
+try yq -i '.all.hosts.node2.ansible_ssh_port = "22"' \$INV/hosts.yml
+try yq -i '.all.hosts.node3.ansible_ssh_port = "22"' \$INV/hosts.yml
 # 周五实际分配（master=主机名 node1/2/3，经 get_ip_by_host 反查显示）
 for pair in \\
   "ip_db_biz:node1" "ip_db_stat:node1" "ip_web_redis:node1" "ip_web_nacos:node1" \\
@@ -270,19 +288,25 @@ for pair in \\
   "ip_web_dex:node3" "ip_web_other:node3" "ip_web_kafka:node3" "ip_web_usercenter_redis:node3" \\
   "ip_web_eurbanpro_media:node3" "ip_web_export:node3" "ip_web_uma:node3" ; do
   key=\${pair%%:*}; host=\${pair#*:}
-  yq -i '.'"\$key"'.hosts.master = "'"\$host"'"' \$INV/eurbanpro_multi_server.yml
+  try yq -i '.'"\$key"'.hosts.master = "'"\$host"'"' \$INV/eurbanpro_multi_server.yml
 done
 # 周五从节点：核心/用户中心/星桥 各 1 从（在周五的"业务微服务"节点上）
-yq -i '.ip_web_eurbanpro.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
-yq -i '.ip_web_usercenter.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
-yq -i '.ip_web_dex.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
+try yq -i '.ip_web_eurbanpro.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
+try yq -i '.ip_web_usercenter.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
+try yq -i '.ip_web_dex.hosts.slave = ["node2"]' \$INV/eurbanpro_multi_server.yml
 # 出口 nginx：部署时通过全局参数菜单选 node1 配置（install 3 序列内置 1→1→1 完成）
-yq -i '.egova_license_url = "'"\$LICENSE"'"' \$ALL
+try yq -i '.egova_license_url = "'"\$LICENSE"'"' \$ALL
+echo "RENDER_ERRS=\$ERRS"
 echo RENDER_OK
 REND
 P "$N1" --cmd "cat > /root/render.env" --input "$WORKDIR/render.env" >/dev/null
 P "$N1" --cmd "cat > /root/render.friday.txt" --input "$WORKDIR/render.friday.txt" >/dev/null
-R "$N1" --cmd "bash /root/render.friday.txt" | grep -q RENDER_OK || die 渲染失败 "渲染脚本失败"
+RENDER_OUT=$(R "$N1" --cmd "bash /root/render.friday.txt" 2>&1)
+echo "$RENDER_OUT" | grep -E 'RENDER_ERRS|RENDER_OK' | tail -2
+# 以「hosts.yml 里三台私网 IP 是否真的写进去」为准，而不是某个魔法字符串
+RENDER_CHECK=$(R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq '.all.hosts | [.node1.ansible_ssh_host, .node2.ansible_ssh_host, .node3.ansible_ssh_host] | join(\",\")' /egova/onekey_install/oneinstall_v2/ansible/inventory/hosts.yml" 2>/dev/null | tail -1 | tr -d '\r')
+echo "hosts.yml 三台: $RENDER_CHECK"
+[ "$RENDER_CHECK" = "$P1,$P2,$P3" ] || die 渲染失败 "hosts.yml IP 未写对（实际:$RENDER_CHECK 期望:$P1,$P2,$P3）"
 echo "渲染完成（周五实际分配）"; elapsed
 
 # ---------- G install.sh 0/1/2 + 3 触发（规则5：工具跑，只看日志；遇错记录上报不修） ----------
@@ -388,6 +412,18 @@ for i in $(seq 1 60); do
 done
 FINAL=$(R "$N1" --cmd "L=\$(ls -t /egova/log/oneinstall/deploy_2026*.log | grep -v summary | head -1); echo L=\$L; grep -A1 'PLAY RECAP' \$L | grep -E '^node' | head -4; grep -E '安装失败|部署失败|部署完成' \$L | head -4" 2>/dev/null)
 echo "$FINAL"
+
+# ---------- H2 服务补齐（Tomcat 传统应用；2026-11-18 实测必需） ----------
+# 背景：-security 模式 + SecurityManager 会让 tomcat-MIS/MF/UMA/GIS 启动即退出；
+#       tomcat-other 还与出口 nginx 抢 8080。此步幂等，跑完再验收。
+echo "[H2] 服务补齐（catalina.policy 放行 + 冲突端口清理 + Tomcat 拉起）..."
+if [ -f "$SCRIPT_DIR/svc_ensure.sh" ]; then
+  python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/svc_ensure.sh" /root/svc_ensure.sh >/dev/null 2>&1
+  R "$N1" --cmd "sed -i 's/\r\$//' /root/svc_ensure.sh; bash /root/svc_ensure.sh $P2 $P3" 2>/dev/null | tail -25
+else
+  echo "  ⚠️ 缺 svc_ensure.sh，跳过（Tomcat 可能未起）"
+fi
+elapsed
 
 # ---------- I 验收 ----------
 sleep 120

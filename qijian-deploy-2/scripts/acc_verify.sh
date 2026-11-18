@@ -39,28 +39,28 @@ yqv(){ yq "$1" "$META" 2>/dev/null | sed 's/^"//; s/"$//; s/^null$//'; }
 
 # 把 http://ip[:port]/x、http://<任意IP>[:port]/x、http://ip:port/x 统一改成出口地址
 real_url(){
-  echo "$1" | sed -E "s#^https?://(ip:port|ip|([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]+)?#http://${SELF_IP}:${OUTLET_PORT}#"
+  # 只替换 协议后的 host[:port] 段，兼容 ip / ip:port / 任意 IP 多种写法
+  # （2026-11-17 踩坑：旧写法对 http://ip:8080 会残留原端口，拼成 :80808080）
+  echo "$1" | sed -E "s#^https?://[^/]+#http://${SELF_IP}:${OUTLET_PORT}#"
 }
 
-# 业务端口：优先 *_backend 上游块；剥离注释；只认本应用自己的 upstream 文件
-get_upstream_port(){
-  local t="$1" p="" files=""
+# 业务端口：收集 *_backend 上游块里出现的所有端口（兼容多 upstream / 多 server）
+get_upstream_ports(){
+  local t="$1" files=""
   for f in ${NGINX_CONF_DIR}/${t}.upstream ${NGINX_CONF_DIR}/${t}_*.upstream; do
     [ -f "$f" ] && files="$files $f"
   done
-  if [ -n "$files" ]; then
-    p=$(sed 's/#.*//' $files 2>/dev/null | awk '
-      /^[[:space:]]*upstream[[:space:]]/ { blk=$0; next }
-      /server[[:space:]]/ && blk ~ /_backend/ {
-        if (match($0, /:[0-9]+[[:space:]]*;/)) { s=substr($0,RSTART+1,RLENGTH-2); gsub(/[^0-9]/,"",s); print s; exit }}')
-    [ -z "$p" ] && p=$(sed 's/#.*//' $files 2>/dev/null | awk '
-      /server[[:space:]]/ {
-        if (match($0, /:[0-9]+[[:space:]]*;/)) { s=substr($0,RSTART+1,RLENGTH-2); gsub(/[^0-9]/,"",s); print s; exit }}')
-  fi
-  [ -z "$p" ] && p=$(sed 's/#.*//' ${NGINX_CONF_DIR}/${t}.location 2>/dev/null \
-      | grep -oE 'proxy_pass[[:space:]]+https?://[^:]+:[0-9]+' | grep -oE '[0-9]+$' | head -1)
-  echo "$p"
+  [ -z "$files" ] && { echo ""; return; }
+  sed 's/#.*//' $files 2>/dev/null | awk '
+    /^[[:space:]]*upstream[[:space:]]/ { blk=$0; next }
+    /server[[:space:]]/ && blk ~ /_backend/ {
+      if (match($0, /:[0-9]+[[:space:]]*;/)) {
+        s=substr($0,RSTART+1,RLENGTH-2); gsub(/[^0-9]/,"",s); printf "%s ", s
+      }
+    }' | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -u | tr '\n' ' '
 }
+# 兼容旧调用：返回第一个后端端口
+get_upstream_port(){ get_upstream_ports "$1" | awk '{print $1}'; }
 
 echo "=========================================================="
 echo " 麒舰部署验收（skill 版） $(date '+%F %T')"
@@ -116,6 +116,7 @@ for t in $(yq '.microservice | keys | .[]' "$META" 2>/dev/null); do
       -a "ss -tln 2>/dev/null | awk '{print \$4}' | grep -E ':${chk}\$' | wc -l" \
       --timeout 20 2>/dev/null | grep -E '^[0-9]+$' | tail -1)
     up=$(get_upstream_port "$t")
+    ups=$(get_upstream_ports "$t")
 
     verdict=PASS; detail=""
     if [ -n "$env_port" ] && [ "$env_port" != "$port" ]; then
@@ -124,8 +125,10 @@ for t in $(yq '.microservice | keys | .[]' "$META" 2>/dev/null); do
     if [ "${listening:-0}" = "0" ]; then
       verdict=FAIL; detail="$detail 未监听 ${chk}"
     fi
-    if [ -n "$up" ] && [ "$up" != "$port" ]; then
-      verdict=FAIL; detail="$detail upstream=${up}≠metadata=${port}"
+    # 端口一致性：metadata 端口必须出现在该应用的 *_backend upstream 列表里（不再要求"第一个相等"）
+    if [ -n "$ups" ]; then
+      echo "$ups" | tr ' ' '\n' | grep -qx "$port" || {
+        verdict=FAIL; detail="$detail upstream=[${ups}]不含metadata=${port}"; }
     fi
     if [ "$verdict" = "PASS" ]; then
       ok "${name}[${s}]: metadata=${port} env=${env_port:-同} upstream=${up:-同} 监听OK @${sip}"
