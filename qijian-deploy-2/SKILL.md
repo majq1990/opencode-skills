@@ -430,26 +430,34 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      判据看 `/egova/log/oneinstall/deploy_YYYYMMDD_*.log` 是否生成 + `run_deploy_bg.sh` 进程在跑。
      ⚠️ 监控 flag 时**不要写 `cat flag || echo RUNNING`**——文件不存在会伪装成"正在跑"，
      白等几小时。必须先判 `[ -f flag ]`，不存在就明确报 NOFLAG。
- 44. **`oauth2.client.discovery=true` 的服务起不来（2026-11-19 麒麟实机，血规则）**：
-     `linglong / materials / dex / gisserver` 四个服务部署后单元 active、端口永不监听、反复 restart，
-     `journalctl` 里一片空白（单元 `StandardOutput=null` + `StandardError=null`，日志全丢）。
-     手工按 env 跑 jar 才拿到真错：
-     `No qualifying bean of type 'com.alibaba.cloud.nacos.NacosDiscoveryProperties'`。
-     根因：这几个服务要按服务名发现 `egova-admin-service`（env 里有 `--oauth2.client.discovery=true`），
-     但 env 只给了业务侧 `NACOS_*` 变量，缺 Spring Cloud 标准开关 → discovery 自动配置不生效。
-     修法（幂等）：给对应 `.env` 追加
-     ```
-     --SPRING_CLOUD_NACOS_DISCOVERY_ENABLED=true --SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR=<host>:8848
-     ```
-     再 `systemctl daemon-reload && restart`。skill 侧实现：`scripts/patch_env.py` +
-     `scripts/fix_oauth_discovery2.sh`（auto_deploy 的 H3 段自动跑）。
-     ⚠️ **改远端 env 千万不要用 `ssh ... "python3 - <<'PY' ... PY"` 这种嵌套 heredoc**——
-     PowerShell/bash/ssh 三层引号会把脚本吃掉，命令返回 0 但实际什么都没改（本轮踩了两次）。
-     一律「本地写 .py → `rrun.py stdin`/文件方式落到远端 → `python3 /root/x.py <envfile>`」。
+ 44. **两类「服务 active 但端口不监听」的真因与修法（2026-11-19 麒麟实机，血规则）**：
+     单元 `StandardOutput=null`、`StandardError=null`，journald 里什么都没有，必须按 env 手工跑 jar 才看到真错。
+     **A) gisserver（Jetty/GeoServer, JDK11）**
+     - 报错 `org.apache.commons.cli.UnrecognizedOptionException: Unrecognized option: --NACOS_ENABLED=true`
+     - 原因：它用 commons-cli，**不接受任何 `--NACOS_*` 参数**，而模板给它生成了全套
+     - 修法：从 `gisserver.env` 删掉 `--NACOS_*` / `--SPRING_CLOUD_NACOS_*`；实测删完 16 秒启动、10120 在听
+     - 实现：`scripts/strip_nacos_args.py`
+     **B) linglong / materials（Spring Boot）**
+     - 现象：启动约 **120 秒后**才报
+       `Field nacosDiscoveryProperties in com.egova.security.NacosNameConfig required a bean of type
+       'com.alibaba.cloud.nacos.NacosDiscoveryProperties' that could not be found`
+     - 原因：业务侧 `NACOS_*` 变量没有真正打开 `spring.cloud.nacos.discovery.*`，自动配置不生效
+     - 修法：env 追加 **Spring 规范属性名**（kebab-case 带点）
+       ```
+       --spring.cloud.nacos.discovery.enabled=true
+       --spring.cloud.nacos.discovery.server-addr=<NACOS_URL 的 host:port>
+       --spring.cloud.nacos.discovery.namespace=egova
+       ```
+       实测加完 10010 在听
+     - **反例（别再试）**：`--SPRING_CLOUD_NACOS_DISCOVERY_ENABLED=true` 无效，会被应用当未知参数忽略。
+       而且错误 120 秒才出现，**只跑 90 秒会得到"已修复"的假信号**——验证必须跑到端口真正监听。
+     - 实现：`scripts/patch_env_spring.py`，编排：`scripts/fix_oauth_discovery2.sh`（auto_deploy H3 段调用）
+     ⚠️ 改远端 env 禁用 `ssh ... "python3 - <<'PY' ... PY"` 嵌套 heredoc——三层引号会静默吃掉脚本，
+     命令还返回 0。一律「本地写 .py → `rrun.py stdin` 落到远端 → `python3 /root/x.py <envfile>`」。
  45. **`systemctl is-active` = active 不代表服务可用（2026-11-19）**：
-     服务在 restart 循环里，采样瞬间可能正好是 active；`NRestarts` 涨到 7-14 才是真相。
-     判定口径：`is-active` + `ss -lnt | grep :<port>` + `NRestarts` 三看，
-     只用 is-active 会把"一直崩"误判成"已启动"。
+     服务在 restart 循环里，采样瞬间可能正好是 active；`NRestarts` 涨到 8-9 才是真相。
+     判定口径必须三看：`is-active` + `ss -lnt | grep :<port>` + `NRestarts`。
+     另外 `pgrep -f catalina` 会匹配到自己的命令行，不能用来判断应用是否真起来。
 
 ## 完成后对话回显模板
 
