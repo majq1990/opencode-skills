@@ -6,7 +6,7 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 # 麒舰微服务栈一键部署 Skill
 
-> **版本**：v1.5.4（2026-11-12：记录本轮例外——仅解压交付，正常情况仍走完整流程）
+> **版本**：v1.5.6（2026-11-18：新增 `scripts/acc_verify.sh` 权威验收；补 pitfall 31-35：nacos namespaceId / NETTY_PORT / list-units 单元名 / CRLF / 验收脚本误报）
 > **最近一次成功部署**：2026-11-10（乌兰察布 C 区，麒麟 V10 SP3 x86，3 节点 8U32G；入口 `/eurbanpro/index.html` HTTP 200）
 > **注意**：本 skill 用于麒舰考核/测试环境快速搭建。生产环境部署走独立流程。
 
@@ -108,7 +108,9 @@ bash auto_deploy.sh --disk 100 --nodes 3                       # 改系统盘大
 - 等待拉包完成（≥27 包断言）
 - `render.sh`（服务器端 yq）：hosts.yml 三私网 IP、`eurbanpro_multi_server.yml` 按 3-node-standard 预填 master、`all.yml` 写 `outlet_nginx_ip=P1` 与 **固定 license `172.21.133.146:11113`**、metadata service 段 null→`{}`（outlet_nginx NoneType 坑）
 - install.sh 四步后台化（输入文件 + rc 轮询 + 超时），step3 序列含灵珑 y
-- 验收：`/eurbanpro/index.html` HTTP 码 + 三节点端口 checklist（curl telnet 探测）
+- 验收：优先跑 **`scripts/acc_verify.sh`**（skill 侧权威实现，三项：入口可达 / 端口一致性 / nacos 注册带 namespaceId），产出 PASS/WARN/FAIL 计数
+  远程用法：`python scripts/rrun.py put <n1_ip> scripts/acc_verify.sh /root/acc_verify.sh` → `python scripts/rrun.py exec <n1_ip> --cmd 'sed -i "s/\r$//" /root/acc_verify.sh; bash /root/acc_verify.sh'`
+  只有 `FAIL=0` 才算验收通过；WARN 逐条判「是否预期」（如无前端入口的服务本就无 login_url）
 - 产物：`D:\opencode\file\<当天>\auto-deploy.log`、`instances.txt`、`SUMMARY.md`
 
 #### 应用部署（install 3）的全自动通道（2026-11-08 实战定型）
@@ -320,6 +322,31 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
 30. **两个工具层小坑（2026-11-11 补）**：
     ① `aliyun ecs DescribeInstances` 输出含控制字符时 `json.load` 会报 `Invalid control character`，改用 `--cli-query` JMESPath 直取，或 Python 侧先过滤 `<0x20` 字符再解析
     ② `rrun.py exec` 的 `out.read()` 会读到 EOF 才返回，对「远端 setsid 后台启动」这类命令会一直挂住——本地用异步发出 + 20 秒后靠远端状态确认，不要同步等待
+31. **验收脚本自己会撒谎：nacos 注册数必须带 namespaceId（2026-11-18 实测，血规则）**：
+    验收报「nacos 服务注册 totalCount=0，业务服务未接入配置中心」→ **先别信**。
+    业务服务注入的是 `--NACOS_NAMESPACE=egova`（模板 `space_name` 默认 egova），全部注册在 `egova` 命名空间；
+    而 `/nacos/v3/admin/ns/service/list` **不传 namespaceId 时默认查 `public`**，当然永远是 0。
+    实测同一时刻：`public=0` / `egova=15`，服务日志有 `nacos registry, DEFAULT_GROUP <svc> <ip>:<port> register finished`。
+    正确做法：从 `metadata.nacos.<key>.space_name` 取命名空间，查询时带 `&namespaceId=<space>`。
+    判定口径：**先看服务日志有没有 `register finished`，再用带 namespaceId 的接口复核**，两者都空才判服务侧没接。
+32. **`--SERVER_PORT` 不是所有服务都认（2026-11-18 实测）**：`httpfileservice` 只认 Netty 自己的 `--NETTY_PORT`，
+    模板里写死 `--NETTY_PORT=8087` → 传 `--SERVER_PORT=10100` 却监听 8087，端口规划与实际永远不一致。
+    同类检查法：改端口规划后，必须逐个服务确认「启动参数名」是否被应用真正消费（看进程 cmdline + `ss -tlnp` 是否落在规划端口），
+    并把该服务的下游引用（依赖方 env、初始化 SQL 里的地址）一起改成变量，不能只改 metadata。
+33. **`systemctl list-units '<glob>'` 匹配的是单元名，不是 Description（2026-11-18 实测）**：
+    `revive_failed_units.yml` 用 `--state=failed 'micro-service*'` 找待救活单元，永远返回空——
+    单元名是 `export.service`/`linglong.service`，`micro-service-xxx` 只是 Description。结果 export 失败一整夜无人自愈。
+    正确写法：`systemctl list-units --state=failed --type=service --no-legend | grep -F 'micro-service-' | awk '{print $1}'`。
+34. **上传脚本到 Linux 必须转 LF（2026-11-18 实测）**：Windows 侧编辑后的文件带 CRLF，scp 上去直接跑会
+    `$'\r': command not found`、`RC=126` 或 `bash: ... 没有那个文件或目录`，表现像"脚本没执行"。
+    上传后统一 `sed -i 's/\r$//' <file>`，并用 `bash <script>` 调用而不是依赖可执行位。
+35. **验收脚本的另外两类经典误报（2026-11-18 已修，列入检查项）**：
+    ① **URL 拼接重复端口**：只替换 `http://ip:` 前缀时，元数据里自带的 `8080` 会残留在路径里，拼出 `http://ip:80808080/x`
+       → 表现为「全部入口不可达」。正确做法是把 `scheme + host[:port]` 整段替换成出口地址。
+    ② **upstream 端口取错块**：`grep ':[0-9]+;' | head -1` 会先命中 `_frontend` 块的 8080，或命中注释行
+       `# server 192.168.101.205:10000;`，以及 `IM*.upstream` 把 `IMserver.upstream` 也算进来。
+       正确做法：去注释 → 优先 `_backend` 块 → 只认 `${app}.upstream` 与 `${app}_*.upstream` → 再退回 location 的 `proxy_pass`。
+    → **skill 侧权威实现：`scripts/acc_verify.sh`**（自带以上全部修正口径），部署后优先用它。
 
 ## 完成后对话回显模板
 

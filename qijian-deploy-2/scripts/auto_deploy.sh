@@ -393,6 +393,18 @@ echo "$FINAL"
 sleep 120
 ENTRY=$(R "$N1" --cmd "curl -s -o /dev/null -w '%{http_code}' -m 8 http://127.0.0.1:8080/eurbanpro/index.html" 2>/dev/null | head -1)
 echo "入口验收: http://$N1:8080/eurbanpro/index.html → HTTP $ENTRY"
+# skill 侧权威验收（三项：入口可达 / 端口一致性 / nacos 注册带 namespaceId）
+# 注意：上传后必须转 LF，否则远端 bash 直接 $'\r': command not found
+ACCLINE="(未执行)"
+if [ -f "$SCRIPT_DIR/acc_verify.sh" ]; then
+  echo "[I2] 运行 skill 验收脚本 acc_verify.sh ..."
+  python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/acc_verify.sh" /root/acc_verify.sh >/dev/null 2>&1
+  ACC=$(R "$N1" --cmd 'sed -i "s/\r$//" /root/acc_verify.sh; bash /root/acc_verify.sh' 2>/dev/null)
+  echo "$ACC" > "$WORKDIR/acceptance_skill.log"
+  echo "$ACC" | grep -aE '^\[FAIL\]|结果:' | tail -20
+  ACCLINE=$(echo "$ACC" | grep -a '结果:' | tail -1 | tr -d '\r')
+  echo "验收摘要: $ACCLINE"
+fi
 echo "$FINAL" > "$WORKDIR/final_recap.txt"
 
 # ---------- J 总结 ----------
@@ -405,6 +417,7 @@ cat > "$WORKDIR/SUMMARY.md" << EOF
 License：$LICENSE（固定）
 部署日志：/egova/log/oneinstall/deploy_*.log（最新）
 验收：入口 HTTP $ENTRY
+验收摘要：$ACCLINE
 结束状态：$(echo "$FINAL" | head -5)
 EOF
 notify 【麒舰自动部署 · 完成】 "总耗时 $ELAPSED_MIN 分钟；入口 HTTP $ENTRY；详见 SUMMARY.md"
