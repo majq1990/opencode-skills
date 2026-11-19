@@ -7,7 +7,7 @@
 #
 # 三项检查：
 #   ① 交付地址可达 —— 元数据里的 login_url 统一改写到「出口 nginx」ip:port 后再 curl
-#   ② 端口一致性   —— metadata.server_port ↔ 服务 env 的 --SERVER_PORT ↔ nginx backend 上游 ↔ 实际监听
+#   ② 端口一致性   —— metadata.server_port ↔ 服务 env 的 --SERVER_PORT / --NETTY_PORT ↔ nginx backend 上游 ↔ 实际监听
 #   ③ nacos 注册   —— 必须带 namespaceId 查询（业务服务注册在 ecs space_name，默认 egova）
 #
 # 用法（在出口 nginx 节点 / 部署主节点上执行）：
@@ -111,7 +111,12 @@ for t in $(yq '.microservice | keys | .[]' "$META" 2>/dev/null); do
     env_port=$(ansible "$host" -i "$HOSTS" -m shell \
       -a "grep -h -- '--SERVER_PORT=' \$(find ${bpath} -maxdepth 2 -name '*.env' 2>/dev/null) 2>/dev/null | head -1 | grep -oE '[0-9]+'" \
       --timeout 20 2>/dev/null | grep -E '^[0-9]+$' | head -1)
-    chk=${env_port:-$port}
+    # netty 类服务（如 httpfileservice）实际监听的是 --NETTY_PORT，不是 --SERVER_PORT：
+    # 元数据 10100、env SERVER_PORT=10100，但真实监听 8087，只看前者会误判"未监听"
+    netty_port=$(ansible "$host" -i "$HOSTS" -m shell \
+      -a "grep -h -- '--NETTY_PORT=' \$(find ${bpath} -maxdepth 2 -name '*.env' 2>/dev/null) 2>/dev/null | head -1 | grep -oE '[0-9]+'" \
+      --timeout 20 2>/dev/null | grep -E '^[0-9]+$' | head -1)
+    chk=${netty_port:-${env_port:-$port}}
     listening=$(ansible "$host" -i "$HOSTS" -m shell \
       -a "ss -tln 2>/dev/null | awk '{print \$4}' | grep -E ':${chk}\$' | wc -l" \
       --timeout 20 2>/dev/null | grep -E '^[0-9]+$' | tail -1)
@@ -131,9 +136,9 @@ for t in $(yq '.microservice | keys | .[]' "$META" 2>/dev/null); do
         verdict=FAIL; detail="$detail upstream=[${ups}]不含metadata=${port}"; }
     fi
     if [ "$verdict" = "PASS" ]; then
-      ok "${name}[${s}]: metadata=${port} env=${env_port:-同} upstream=${up:-同} 监听OK @${sip}"
+      ok "${name}[${s}]: metadata=${port} env=${env_port:-同}${netty_port:+ netty=${netty_port}} upstream=${up:-同} 监听OK @${sip}"
     else
-      bad "${name}[${s}]:${detail} (metadata=${port} env=${env_port:-无} upstream=${up:-无} 监听=${listening:-0})"
+      bad "${name}[${s}]:${detail} (metadata=${port} env=${env_port:-无}${netty_port:+ netty=${netty_port}} upstream=${up:-无} 监听=${listening:-0})"
     fi
   done
 done

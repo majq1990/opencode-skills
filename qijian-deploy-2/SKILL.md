@@ -383,6 +383,19 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
        老代码删 `standalone-data/db.lck` → 永远删不到，服务端残留锁起不来。
        修法：`find ... -name 'db.lck' -o -name 'dbex.lck' -delete`，判据改「接口不通才清」。
     验证口径：健康态重跑应 `changed≈11`（跳过安装）；停容器后重跑应 `changed≈23`（重入安装）且 8848=200。
+38. **独立微服务部署三个"看不见"的坑（2026-11-19 独立复测回执）**：
+    1. **菜单只有一层，没有分类层**：`i_microservice.sh` 第一层直接平铺 55 项服务。
+       按旧文档先输 `3`（以为选"基础平台微服务"）实际会选中「悟空」。
+       正确姿势：先只喂一个序号打印列表确认编号，再操作；本机实测 用户中心=`26`、httpfileservice=`10`。
+    2. **`check_last_config` 会劫持选择**：metadata 里若存在同服务 `status=undeployed` 记录
+       （如 `microservice.wukong.wukong_1`），脚本会优先恢复那条，表现为"选了 A 实际在配 B"。
+       验证/部署前先清：`yq -i 'with(.microservice[]; .[] |= select(.status != "undeployed"))' metadata.yml`
+    3. **netty 类服务的端口 ≠ metadata 端口**：`httpfileservice` 元数据与 `--SERVER_PORT` 都是 10100，
+       但实际监听 `--NETTY_PORT=8087`（usercenter 的 `HTTP_FILE_ADDRESS` 也指向 8087）。
+       判活一律用 `systemctl is-active <svc>` 或 `ss -tln | grep 8087`；
+       验收脚本 `acc_verify.sh` 已改为 netty 端口优先。
+    另：微服务安装后"状态兜底补记"只在 playbook 未写 success 但服务已起时触发；
+    正常路径 role 会直接写 success，日志是「安装成功」而非「补记」，两种都算通过。
  38. **长命令阻塞读超时会被误判为失败（2026-11-19 实测，血规则）**：
      `rrun.py exec` 内部 `out.read()` 要读到 EOF 才返回，`exec_command(timeout=3600)` 一旦触发
      就抛 `paramiko.buffered_pipe.PipeTimeout`，本地脚本把它当成失败 `die`，
