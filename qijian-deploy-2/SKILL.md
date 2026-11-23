@@ -548,6 +548,12 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      `mysql:8.4.11`、`redis:7.4.12`、`nacos/nacos-server:v3.2.4`、`rustfs/rustfs:1.0.6` 在 aarch64 上 `docker pull` 全部成功，
      ARM 轮不需要自建镜像，只需 `docker save` 后替换进 `common-bin-arm` 包。
 
+ 53. **部署机磁盘下限：安装机 ≥80G，其余节点 ≥50G（2026-11-23 用户明确要求）**：
+     node1 是安装机，要放 env 包解压树 + web 应用包 + docker 镜像，实际占用很容易冲到 45G 以上
+     （openEuler ARM 实测：解压树 17G + docker/数据 11G + web 包 17G = 45G）。
+     只给 38G/40G 会在应用部署阶段爆盘，必须一开始就按 **node1 ≥80G、node2/node3 ≥50G** 采购。
+     另：采购时系统盘直接给足，比中途挂数据盘 + 软链省事得多。
+
 ## 完成后对话回显模板
 
 ```
