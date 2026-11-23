@@ -528,6 +528,26 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      ③ **版本变量必须与 env 包同步提交**（mysql_version/redis/nacos/kafka/zookeeper/tomcat），
         否则代码还去找旧文件名（`mysql-8.0.46.tar.gz`），而包里只有新文件，部署第一步就失败。
 
+ 53. **ARM 实例型号要选 Yitian 系列（2026-11-23）**：
+     乌兰察布 **买得到 ARM**，但要用 `ecs.c7se/g7se/r7se`（Yitian 710）或 `ecs.c8y/g8y/r8y`（Yitian 710 新一代）；
+     `ecs.g6r/c6r/g7r/c7r` 在该区会报 `InvalidResourceType.NotSupported`。
+     `g8y.2xlarge`（8U32G）常售罄，可用 `r8y.2xlarge`，或去 B 区（vsw-0jlvkta1nuotmlm598ens）买。
+     注意 `c8y` 是 1:2 机型（8U16G），整套栈建议用 32G 的 `g8y/r8y`。
+ 54. **阿里云没有 openEuler 22.03 的 arm64 镜像，需要自己导入（2026-11-23 实做成功）**：
+     官方 qcow2：`https://repo.openeuler.org/openEuler-22.03-LTS-SP3/virtual_machine_img/aarch64/openEuler-22.03-LTS-SP3-aarch64.qcow2.xz`（375M）
+     流程：下载 → `xz -d`（1.3G）→ 上传 OSS（Bucket 与实例同 region）→ `aliyun ecs ImportImage --Architecture arm64`
+     ⚠️ **不要传 `--Platform`**，会报 `InvalidPlatform.Malformed`，省略即可成功。
+     ⚠️ 导入的镜像**没有阿里云助手**，`RunCommand` 一直 Pending；`ModifyInstanceAttribute --Password` 也无效。
+     设密码要在 `RunInstances` 时用 **`--UserData`（cloud-config）**：`chpasswd` + 打开 `PermitRootLogin/PasswordAuthentication` + 重启 sshd。
+     另外导入镜像可能**不带默认安全组 22 端口规则**，要自己 `AuthorizeSecurityGroup --PortRange 22/22`。
+ 55. **OpenResty 的 aarch64 包官方有，不用自己编（2026-11-23 实测）**：
+     `https://openresty.org/package/centos/8/aarch64` 提供 **openresty-1.31.8.1-1.el8 / openssl3 / pcre2 / zlib**，与 x86 版本完全一致。
+     ⚠️ 在 openEuler 上 `$releasever` 是 `22.03LTS_SP3`，直接用官方 repo 会 404，要把 baseurl 写死成 `/centos/8/$basearch`。
+     openEuler 自带的 openresty 只有 1.19.3.1，太老不能用。
+ 56. **四个容器镜像都原生支持 arm64（2026-11-23 实测）**：
+     `mysql:8.4.11`、`redis:7.4.12`、`nacos/nacos-server:v3.2.4`、`rustfs/rustfs:1.0.6` 在 aarch64 上 `docker pull` 全部成功，
+     ARM 轮不需要自建镜像，只需 `docker save` 后替换进 `common-bin-arm` 包。
+
 ## 完成后对话回显模板
 
 ```
