@@ -502,6 +502,32 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      即 **DL_MENU = 4/1/1**（`config/os_image_map.yml` 里旧的 `[4,1,2]` 是错的）。
      探测方法：`printf '\n\n\n' | timeout 15 bash dl_v2.sh`，逐级回填看下一层菜单，不真下载。
 
+ 49. **重打 env 包丢失执行位 → `ENC()` 静默退化成明文（2026-11-21 实测，最坑的一条）**：
+     现象：部署完成后所有微服务起不来，日志报
+     `com.egova.security.crypto.EncryptException: SM4解密失败，密文格式错误`。
+     链条：在 Windows 上解压/重打 tar → `src/bin/*` 丢了 x 位 → `cryptographic-tools` 执行报
+     `Permission denied` → `filter_custom.encrypt_value` 捕获异常后 **return 原值**（静默降级）→
+     模板把明文包成 `ENC(明文)` → 应用按 SM4 解密时格式校验失败。
+     现场急救：`chmod +x` 掉 src/bin 下 ELF/shebang 文件；node2/3 没有 src/bin，要把
+     `cryptographic-tools` 推过去；再把各 app 的 env 里非法 `ENC(...)` 批量重加密后重启。
+     根治：`deploy/oneinstall_v2.sh` 解压后自动补执行位（提交 7057fce4）。
+     通用教训：**加密/编码失败绝不能静默返回原值**，必须报错；否则故障点会漂移到应用侧。
+ 50. **dex 放置与 metadata 不一致（2026-11-21）**：
+     metadata 记 `dex_1=node3`、`dex_2=node2`，实际只装了 node2 一份 →
+     acc_verify 报 `dex_1 未监听 10020`。处理：把 dex 应用目录与 unit 拷到 node3 启动，
+     保留 node2，两个实例都通过。遗留：单实例被记成两处的根因待查。
+ 51. **oneops 上传路径必须按 `OS_PATH_MAP`（2026-11-21）**：
+     `dl_v2.sh` 里 `["openEuler_22.03_x86"]="openEuler22_x86"`，所以 env-repo/env-bin 要传到
+     `/egova/one/v2/openEuler22_x86/`；`openEuler22_sp3_x86` 目录虽然存在但没有任何代码读它。
+     通用包（common-bin / common-bin-<arch> / tools-script / security-toolbox）放 `/egova/one/v2/` 根。
+     另：`jump-tunnel put` 常见"传完不返回"，要后台发起 + 轮询远端 `stat -c %s` 比对字节数。
+ 52. **升级 MySQL 8.4 要同时改三处（2026-11-20）**：
+     ① `roles/mysql/templates/my.cnf.j2` 的 `skip-host-cache` 必须注释（8.4 已移除该选项，留着容器直接 abort）；
+     ② `roles/benchmark_check` 不能再无条件 `ALTER USER ... IDENTIFIED WITH mysql_native_password`（8.4 无此插件），
+        要按 `SELECT VERSION()` 判定，8.4+ 用默认 caching_sha2_password；
+     ③ **版本变量必须与 env 包同步提交**（mysql_version/redis/nacos/kafka/zookeeper/tomcat），
+        否则代码还去找旧文件名（`mysql-8.0.46.tar.gz`），而包里只有新文件，部署第一步就失败。
+
 ## 完成后对话回显模板
 
 ```
