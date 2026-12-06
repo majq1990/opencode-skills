@@ -38,7 +38,8 @@ dl_v2_input_template:
   script_select: 2     # 2 = 麒舰平台微服务（1 = V14 智信云标准，勿选错！）
   web_ver: ""          # 麒舰不弹版本菜单，默认 release720（当前唯一版本）
   account: majianquan
-  password: Egova@123
+  # D15：口令不落盘。脚本运行时从 DL_PASS（其次 ROOT_PASS）注入；此处仅占位说明。
+  password: "${DL_PASS}"
   project: faq
   web_app_select: 0    # 0 = 全选（[dataflow-毕升采集] 含 '-' 会触发子菜单）
 
@@ -55,12 +56,16 @@ operating_systems:
     refreshed: 2026-11-18
 
   kylin_v10_sp3_arm:
-    aliases: ["麒麟 V10 SP3 arm", "kylin V10 SP3 aarch64"]
-    dl_v2_menu: [3, 1, 1]
+    aliases: ["麒麟 V10 SP3 arm", "kylin V10 SP3 aarch64", "kylin arm"]
+    # 2026-11-24 实测：麒麟→V10 SP3→架构（1=x86 / 2=arm），ARM 必须是 3/1/2。
+    # 原表沿用 x86 的 3/1/1，会下成 kylinV10_x86 的包集。
+    dl_v2_menu: [3, 1, 2]
     images:
       cn-beijing: m-2zehu0jx6c7q8lad2hlu     # Kylin-Server-V10-SP3-arm
-    verified: false
-    refreshed: 2026-11-18
+      cn-wulanchabu: m-0jlffbjqy534zkdhmb4u  # 同上 2026-11-24 CopyImage 到本地（license 内网可达）
+    verified: true
+    refreshed: 2026-11-24
+    notes: "自定义镜像 40G，系统盘给 80G 后需 growpart 扩分区；镜像自带 kylin_aarch64.repo 但缺 wget，需 yum install wget"
 
   kylin_v10_sp2_arm:
     aliases: ["麒麟 V10 SP2 arm"]

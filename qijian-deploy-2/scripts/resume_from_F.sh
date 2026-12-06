@@ -63,9 +63,18 @@ P "$N1" --cmd "cat > /root/render.env" --input "$WORKDIR/render.env" >/dev/null
 P "$N1" --cmd "cat > /root/render.friday.txt" --input "$WORKDIR/render.friday.txt" >/dev/null
 R "$N1" --cmd "sed -i 's/\r$//' /root/render.friday.txt; bash /root/render.friday.txt" 2>&1 | grep -E 'RENDER_ERRS|RENDER_OK' | tail -2
 
-CHK=$(R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq '.all.hosts | [.node1.ansible_ssh_host,.node2.ansible_ssh_host,.node3.ansible_ssh_host] | join(\",\")' /egova/onekey_install/oneinstall_v2/ansible/inventory/hosts.yml" 2>/dev/null | tail -1 | tr -d '\r')
-echo "hosts.yml = $CHK"
+P "$N1" --cmd "cat > /root/render_check.sh" --input "$SCRIPT_DIR/render_check.sh" >/dev/null
+CHKOUT=$(R "$N1" --cmd "sed -i 's/\r$//' /root/render_check.sh; bash /root/render_check.sh" 2>/dev/null)
+CHK=$(echo "$CHKOUT" | grep '^HOSTS=' | cut -d= -f2- | tr -d '\r')
+LIC=$(echo "$CHKOUT" | grep '^LICENSE=' | cut -d= -f2- | tr -d '\r')
+echo "hosts.yml = ${CHK:-空} ; license = ${LIC:-空}"
 [ "$CHK" = "$P1,$P2,$P3" ] || { echo "❌ hosts.yml IP 不对，停止"; exit 3; }
+if [ -z "$LIC" ] || [ "$LIC" = '""' ]; then
+  echo "license 为空，补写 $LICENSE"
+  printf 'LICENSE=%s\n' "$LICENSE" > /tmp/render.env
+  P "$N1" --cmd "cat > /egova/render.env" --input /tmp/render.env >/dev/null
+  R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq -i '.egova_license_url = \"$LICENSE\"' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml; grep '^egova_license_url' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml" 2>/dev/null | tail -1
+fi
 echo "渲染完成"; elapsed
 
 # ---------- G install.sh 0/1/2/3（异步发起 + 轮询） ----------
@@ -116,31 +125,48 @@ echo "[G3] 依赖预填..."
 P "$N1" --cmd "cat > /root/fill_depends.txt" --input "$SCRIPT_DIR/fill_depends.txt" >/dev/null
 R "$N1" --cmd "bash /root/fill_depends.txt" 2>/dev/null | grep -E 'FILLED=|STILL_MISS' | tail -3
 
-# ---------- step3 部署 ----------
-STEP3_INPUT=$(printf '3\n1\n1\n1\nq\n3\n2\n1\n'; for i in $(seq 1 40); do printf 'y\n'; done)
-run_step_async 3 "$STEP3_INPUT" 1200 "ls /egova/log/oneinstall/deploy.flag >/dev/null 2>&1 && echo DONE"
+# ---------- step3 部署（官方非交互入口，2026-11-19 教训：勿再模拟菜单按键） ----------
+echo "[G4] 用 deploy_noninteractive.sh 2 1 触发部署..."
+R "$N1" --cmd "cd /egova/onekey_install/oneinstall_v2 && setsid nohup env YES_COUNT=200 bash deploy_noninteractive.sh 2 1 > /root/deploy_ni.log 2>&1 & sleep 20; pgrep -af '[r]un_deploy_bg' | head -2; ls -t /egova/log/oneinstall/deploy_2026*.log 2>/dev/null | head -1" 2>/dev/null | head -4
 
-# ---------- H 监控部署 ----------
-echo "[H] 监控部署（只读日志）..."
-for i in $(seq 1 80); do
+# ---------- H 监控部署（不依赖 flag 兜底值，避免"没有文件"伪装成在跑） ----------
+echo "[H] 监控部署..."
+DEPLOY_RESULT=TIMEOUT
+for i in $(seq 1 90); do
   sleep 120
-  R=$(R "$N1" --cmd "L=\$(ls -t /egova/log/oneinstall/deploy_2026*.log 2>/dev/null | grep -v summary | head -1); date +%H:%M; cat /egova/log/oneinstall/deploy.flag 2>/dev/null || echo RUNNING; grep -c '部署主体结束' \$L 2>/dev/null" 2>/dev/null | tr '\n' ' ')
-  echo "$(date +%H:%M:%S) $R elapsed=$(elapsed)"
-  echo "$R" | grep -q 'done' && break
+  FLAG=$(R "$N1" --cmd "if [ -f /egova/log/oneinstall/deploy.flag ]; then cat /egova/log/oneinstall/deploy.flag; else echo NOFLAG; fi" 2>/dev/null | tr -d '\r' | head -1)
+  RUNNING=$(R "$N1" --cmd "pgrep -c -f '[r]un_deploy_bg' 2>/dev/null || echo 0" 2>/dev/null | tr -dc '0-9' | head -c3)
+  echo "$(date +%H:%M:%S) flag=$FLAG run_deploy_bg=${RUNNING:-0} elapsed=$(elapsed)"
+  case "$FLAG" in
+    done*) DEPLOY_RESULT=done; break;;
+    failed*) DEPLOY_RESULT=failed; break;;
+  esac
+  if [ "$FLAG" = "NOFLAG" ] && [ "${RUNNING:-0}" = "0" ] && [ "$i" -ge 3 ]; then
+    echo "既无 flag 也无部署进程，判为未启动成功"; DEPLOY_RESULT=NOSTART; break
+  fi
 done
+echo "部署结果: $DEPLOY_RESULT"
 elapsed
 
 # ---------- H2 服务补齐 ----------
 echo "[H2] 服务补齐..."
-python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/svc_ensure.sh" /root/svc_ensure.sh >/dev/null 2>&1
+P "$N1" --cmd "cat > /root/svc_ensure.sh" --input "$SCRIPT_DIR/svc_ensure.sh" >/dev/null
 R "$N1" --cmd "sed -i 's/\r$//' /root/svc_ensure.sh; bash /root/svc_ensure.sh $P2 $P3" 2>/dev/null | tail -25
+
+echo "[H3] oauth2/NACOS 参数修复..."
+P "$N1" --cmd "cat > /root/patch_env_spring.py" --input "$SCRIPT_DIR/patch_env_spring.py" >/dev/null
+P "$N1" --cmd "cat > /root/strip_nacos_args.py" --input "$SCRIPT_DIR/strip_nacos_args.py" >/dev/null
+R "$N1" --cmd "for ip in $P2 $P3; do cat /root/patch_env_spring.py | ssh -o StrictHostKeyChecking=no root@\$ip 'cat > /root/patch_env_spring.py'; cat /root/strip_nacos_args.py | ssh -o StrictHostKeyChecking=no root@\$ip 'cat > /root/strip_nacos_args.py'; done; echo SENT" 2>/dev/null | tail -1
+R "$N1" --cmd "ssh -o StrictHostKeyChecking=no root@$P2 'python3 /root/strip_nacos_args.py /egova/web/egovagisserver/gisserver/gisserver.env; systemctl restart gisserver; python3 /root/patch_env_spring.py /egova/apps/basic/linglong/linglong.env /egova/apps/basic/materials/materials.env; systemctl restart linglong materials; echo P2_FIXED'" 2>/dev/null | grep -E 'STRIPPED|CLEAN|PATCHED|ALREADY|P2_FIXED'
+R "$N1" --cmd "ssh -o StrictHostKeyChecking=no root@$P3 'python3 /root/patch_env_spring.py /egova/apps/basic/dex/dex.env; systemctl restart dex; echo P3_FIXED'" 2>/dev/null | grep -E 'PATCHED|ALREADY|P3_FIXED'
+sleep 240
 elapsed
 
 # ---------- I 验收 ----------
 echo "[I] 验收..."
-sleep 60
-ENTRY=$(R "$N1" --cmd "curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8080/eurbanpro/index.html" 2>/dev/null | head -1)
+sleep 30
+ENTRY=$(R "$N1" --cmd "curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8080/eurbanpro/index.html" 2>/dev/null | tr -dc '0-9' | head -c3)
 echo "入口: http://$N1:8080/eurbanpro/index.html → HTTP $ENTRY"
-python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/acc_verify.sh" /root/acc_verify.sh >/dev/null 2>&1
+P "$N1" --cmd "cat > /root/acc_verify.sh" --input "$SCRIPT_DIR/acc_verify.sh" >/dev/null
 R "$N1" --cmd 'sed -i "s/\r$//" /root/acc_verify.sh; bash /root/acc_verify.sh 2>/dev/null | grep -aE "^\[FAIL\]|结果:" | tail -20' 2>/dev/null
 echo "=== RESUME 完成 入口=$ENTRY 耗时 $(( ($(date +%s)-T0)/60 )) 分钟 ==="

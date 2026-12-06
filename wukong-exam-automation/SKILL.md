@@ -1,6 +1,6 @@
 ---
 name: wukong-exam-automation
-version: 1.0.0
+version: 1.1.1
 description: 悟空 3.0 认证考核全流程自动化。用于用户给出考核人员名单、考核开始/结束时间、笔试 Moodle overview 地址、原始阅卷模板或评分表时，编排考前 ECS 采购（买一周）、悟空服务器初始化、license 授权（用本机数据库 key 申请）、考生账号录入、群通知/公告，考后自动改密、查询无操作账号、拉取笔试成绩、复制原始阅卷清单并输出阅卷分配表；支持群内延期申请的定时跟踪与自动开通。触发词：悟空考核自动化、悟空认证自动化、悟空实操环境、悟空阅卷分配、考后改密、笔试成绩回填、license申请、群公告、延期申请、wukong-exam-automation。
 author: majianquan
 category: support-dept

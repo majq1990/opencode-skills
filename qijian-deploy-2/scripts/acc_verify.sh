@@ -151,13 +151,24 @@ if [ -z "$nk" ] || [ "$nk" = "null" ]; then
 else
   nip=$(yqv ".nacos.${nk}.ip"); nport=$(yqv ".nacos.${nk}.port"); nport=${nport:-8848}
   nspace=$(yqv ".nacos.${nk}.space_name"); nspace=${nspace:-egova}
-  if curl -sk --max-time 8 -H 'serverIdentity: eGovaNacos' "http://${nip}:${nport}/nacos/v3/admin/core/namespace/list" 2>/dev/null | grep -qE '"code"\s*:\s*0'; then
+  # nacos 3.2.x 的 admin 接口需要鉴权：只带 serverIdentity 头时 namespace/list 能过，
+  # service/list 返回 401 且 totalCount 被误判成 0（2026-12-02 陕西蓝田现场实证：
+  # 带 accessToken 查是 11，不带 token 查是 0）。先登录拿 token，失败再回退旧头。
+  nuser=$(yqv ".nacos.${nk}.access_key"); npass=$(yqv ".nacos.${nk}.secret_key")
+  nauth='serverIdentity: eGovaNacos'
+  if [ -n "$nuser" ] && [ -n "$npass" ]; then
+    ntoken=$(curl -sk --max-time 8 -X POST "http://${nip}:${nport}/nacos/v3/auth/user/login" \
+      -d "username=${nuser}&password=${npass}" 2>/dev/null \
+      | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' | head -1)
+    [ -n "$ntoken" ] && nauth="accessToken: ${ntoken}"
+  fi
+  if curl -sk --max-time 8 -H "$nauth" "http://${nip}:${nport}/nacos/v3/admin/core/namespace/list" 2>/dev/null | grep -qE '"code"\s*:\s*0'; then
     ok "nacos 命名空间接口正常"
   else
     bad "nacos 命名空间接口异常（鉴权/控制台未就绪）"
   fi
   # 关键：必须带 namespaceId。不带时默认查 public，业务服务都注册在 space_name 命名空间里
-  total=$(curl -sk --max-time 8 -H 'serverIdentity: eGovaNacos' \
+  total=$(curl -sk --max-time 8 -H "$nauth" \
     "http://${nip}:${nport}/nacos/v3/admin/ns/service/list?namespaceId=${nspace}&pageNo=1&pageSize=1" 2>/dev/null \
     | grep -oE '"totalCount"\s*:\s*[0-9]+' | grep -oE '[0-9]+' | head -1)
   total=${total:-0}

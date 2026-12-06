@@ -10,6 +10,12 @@ SG=sg-0jl01sye88jzlm50c89d
 TYPE=ecs.e-c1m4.2xlarge
 DISK=100
 PROJECT=faq
+# D15：root 口令不写死；环境变量优先，其次 ~/.qijian/root_pass
+ROOT_PASS=${ROOT_PASS:-}
+if [ -z "${ROOT_PASS:-}" ] && [ -f "${ROOT_PASS_FILE:-$HOME/.qijian/root_pass}" ]; then
+  ROOT_PASS=$(head -1 "${ROOT_PASS_FILE:-$HOME/.qijian/root_pass}")
+fi
+[ -n "${ROOT_PASS:-}" ] || { echo "[FATAL] 未配置 ROOT_PASS 或 ~/.qijian/root_pass，拒绝采购"; exit 2; }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DAY=$(date +%F); TAG=$(date +%m%d)
 WORKDIR=/d/opencode/file/$DAY
@@ -36,7 +42,7 @@ if [ ! -s "$WORKDIR/instances-morning.txt" ]; then
     --SystemDisk.Category cloud_essd --SystemDisk.Size "$DISK" \
     --InternetMaxBandwidthOut 100 --InternetChargeType PayByTraffic \
     --InstanceChargeType PostPaid --SpotStrategy SpotAsPriceGo --SpotDuration 0 \
-    --Password 'Egova@123' --Amount 1 \
+    --Password "$ROOT_PASS" --Amount 1 \
     --HostName qijian-morning --InstanceName "qijian-morning-$TAG" \
     | python -c 'import json,sys; print(json.load(sys.stdin)["InstanceIdSets"]["InstanceIdSet"][0])')
   [ -n "${ID:-}" ] || { echo "PURCHASE_FAIL"; exit 2; }

@@ -7,6 +7,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR=/d/opencode/file/$(date +%F)
 LOG=$WORKDIR/dl-only.log
 T0=$(date +%s)
+# D15：包下载账号口令不再写死；优先 DL_PASS，其次 ROOT_PASS / 密钥文件
+DL_USER=${DL_USER:-majianquan}
+DL_PASS=${DL_PASS:-${ROOT_PASS:-}}
+if [ -z "${DL_PASS:-}" ] && [ -f "${DL_PASS_FILE:-$HOME/.qijian/dl_pass}" ]; then
+  DL_PASS=$(head -1 "${DL_PASS_FILE:-$HOME/.qijian/dl_pass}")
+fi
+[ -n "${DL_PASS:-}" ] || { echo "[FATAL] 未配置 DL_PASS/ROOT_PASS（或 ~/.qijian/dl_pass），拒绝生成明文输入"; exit 2; }
 mkdir -p "$WORKDIR"; exec > >(tee -a "$LOG") 2>&1
 echo "==== 下载专项验证 $(date '+%F %T') node=$N1 ===="
 elapsed() { echo "累计 $(( ($(date +%s)-T0)/60 )) 分钟"; }
@@ -22,8 +29,9 @@ echo "[C] SSH OK"
 R "$N1" --cmd "cd /root && curl -sL -m 60 -o dl_v2.sh http://oneops.egova.com.cn:8093/one/v2/dl_v2.sh && chmod +x dl_v2.sh && echo DL_OK" | grep -q DL_OK || { echo "DL_SH_FAIL"; exit 2; }
 printf 'timeout = 30\ndns_timeout = 30\nread_timeout = 30\nconnect_timeout = 20\ntries = 10\nretry_connrefused = on\nwaitretry = 5\n' > "$WORKDIR/wgetrc"
 P "$N1" --cmd "cat > /root/.wgetrc" --input "$WORKDIR/wgetrc" >/dev/null
-printf '3\n1\n1\n2\n2\n\nmajianquan\nEgova@123\n%s\n0\n' "$PROJECT" > "$WORKDIR/dl_input.txt"
+printf '3\n1\n1\n2\n2\n\n%s\n%s\n%s\n0\n' "$DL_USER" "$DL_PASS" "$PROJECT" > "$WORKDIR/dl_input.txt"
 P "$N1" --cmd "cat > /root/dl_input.txt" --input "$WORKDIR/dl_input.txt" >/dev/null
+rm -f "$WORKDIR/dl_input.txt" 2>/dev/null || true   # D15：上传后删除本地明文输入
 
 # setsid 脱离启动（v1.4.0 修复点）
 echo "[D] setsid 脱离启动..."

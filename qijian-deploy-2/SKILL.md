@@ -75,15 +75,18 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 | 节点数量 | 默认 3（可变） |
 | 系统盘 | 80G cloud_essd（**采购规范 2026-11-06：不挂数据盘，容量需求直接扩系统盘**）|
 | 安全组 | sg-2ze1pookadxppb0kx9q2（同 VPC，ALL -1/-1 src=10.0.0.0/8）|
-| root 密码 | Egova@123 |
+| root 密码 | 不写死：`ROOT_PASS` 环境变量或 `ROOT_PASS_FILE`（默认 `~/.qijian/root_pass`，600）；都缺失时 `auto_deploy.sh` 直接 exit 2 |
 | SSH 密钥 | 本地 `~/.ssh/id_rsa`（阶段 2 分发到 ECS 节点）|
 | oneinstall_v2 源 | 本地 `D:\git\oneinstall_v2` |
 | 麒舰版本 | release720 |
 | 项目代号 | faq |
-| 包下载账号 | majianquan / Egova@123 |
+| 包下载账号 | 用户名 `DL_USER`（默认 majianquan）；口令 `DL_PASS` 或 `DL_PASS_FILE`（默认 `~/.qijian/dl_pass`），未配置时沿用 ROOT_PASS |
 | License 服务 | 乌兰察布统一 `172.21.133.146:11113`（填 `egova_license_url`，无 http:// 前缀）|
 
-> ⚠️ **root 密码 Egova@123 是出厂默认，生产环境完毕必须立即改密。**
+> ⚠️ **凭据（D15）**：`auto_deploy.sh` 已不再硬编码 root 口令 / webhook token。
+> 钉钉推送走 `DINGTALK_WEBHOOK` 或 `DINGTALK_WEBHOOK_FILE`（默认 `~/.qijian/dingtalk_webhook`），
+> 未配置时只打印「未配置 webhook，跳过推送」并继续部署。
+> **历史上已泄露的口令与 token 必须立即轮换**（钉钉机器人后台重置 access_token + 服务器改密），改代码不能替代轮换。
 
 ## SSH 密钥说明
 
@@ -97,22 +100,32 @@ description: 麒舰（eurbanpro）微服务栈一键自动化部署技能。从�
 
 ```bash
 cd ~/.agents/skills/qijian-deploy/scripts
+export ROOT_PASS='<从密钥管理取>'      # 或写入 ~/.qijian/root_pass（600）
+export DINGTALK_WEBHOOK='<钉钉机器人 webhook>'   # 可选；或写入 ~/.qijian/dingtalk_webhook
 bash auto_deploy.sh                        # 默认：乌兰察布 C 区 / 系统盘 200G / 3 节点 / faq
 bash auto_deploy.sh --region cn-beijing --zone cn-beijing-h   # 换北京
 bash auto_deploy.sh --disk 100 --nodes 3                       # 改系统盘大小
+bash auto_deploy.sh --instance-name qijian-1202                # 指定实例名（chain.py 会传）
 ```
+
+> 编排器（security-ops-chain）调用时由 `chain.py` 注入 `RUN_ID/RUN_DIR/WORKDIR`（并继承
+> 操作者环境里的 `ROOT_PASS`）、传 `--instance-name`；`RUN_DIR/acceptance_skill.log`
+> 是 A0 验收门的读取路径（脚本同时 cp 一份到 WORKDIR 兼容旧流程）。
 
 内置能力（今天踩过的坑全部自动处理）：
 - 采购只传 `--SystemDisk`（**规范：不挂数据盘**，容量靠系统盘扩容）
 - 公钥分发 + node1→其余节点内网免密自检
 - 服务器端 `setup_node1.sh`：解压 oneinstall → GitHub 拉 yq 双落位（src/bin + PATH）→ `mkdir /etc/systemd/system.conf.d` → 后台 dl_v2（正确菜单序列 `3/1/1/2/2/空/账号/密码/项目/0`；**第 4 位 base_select 必须是 2**，第 3 位是架构 1=x86）
 - 等待拉包完成（≥27 包断言）
-- `render.sh`（服务器端 yq）：hosts.yml 三私网 IP、`eurbanpro_multi_server.yml` 按 3-node-standard 预填 master、`all.yml` 写 `outlet_nginx_ip=P1` 与 **固定 license `172.21.133.146:11113`**、metadata service 段 null→`{}`（outlet_nginx NoneType 坑）
+- `render.sh`（服务器端 yq）：hosts.yml 三私网 IP、`eurbanpro_multi_server.yml` 按 3-node-standard 预填 master、`all.yml` 写 `outlet_nginx_ip=P1` 与 **固定 license `172.21.133.146:11113`**、metadata 段 null→`{}`（outlet_nginx NoneType 坑）
 - install.sh 四步后台化（输入文件 + rc 轮询 + 超时），step3 序列含灵珑 y
 - 验收：优先跑 **`scripts/acc_verify.sh`**（skill 侧权威实现，三项：入口可达 / 端口一致性 / nacos 注册带 namespaceId），产出 PASS/WARN/FAIL 计数
   远程用法：`python scripts/rrun.py put <n1_ip> scripts/acc_verify.sh /root/acc_verify.sh` → `python scripts/rrun.py exec <n1_ip> --cmd 'sed -i "s/\r$//" /root/acc_verify.sh; bash /root/acc_verify.sh'`
   只有 `FAIL=0` 才算验收通过；WARN 逐条判「是否预期」（如无前端入口的服务本就无 login_url）
-- 产物：`D:\opencode\file\<当天>\auto-deploy.log`、`instances.txt`、`SUMMARY.md`
+- 失败态：非 0 退出时若 RUN_DIR 存在且无 `chain_state.json`，补写 `state=已部署-失败`（不覆盖 chain.py 写的状态）
+- 部署后闭环 K 段有**段内验收门**：`ACCLINE` 不含 `FAIL=0` 时打印「验收 FAIL>0 或缺失，跳过 K1-K5」，不执行 K1-K5，但退出码语义不变（末尾 `true`）
+- K 段先生成 `RUN_DIR/manifest.tsv`（package_file/member/size/sha256，`tar -tzf` 成员级；失败降级 member=`*` 并 WARN，不阻塞）
+- 产物：`D:\opencode\file\<当天>\auto-deploy.log`、`instances.txt`、`SUMMARY.md`、`runs/<RUN_ID>/{acceptance_skill.log,manifest.tsv,provenance.json,deploy_record.md}`
 
 #### 应用部署（install 3）的全自动通道（2026-11-08 实战定型）
 
@@ -137,6 +150,14 @@ bash auto_deploy.sh --disk 100 --nodes 3                       # 改系统盘大
 
 ### 阶段 1：采购 ECS
 
+> ⚠️ **采购节奏（用户明确规则，2026-11-24 固化，违反即视为流程错误）**
+>
+> **先只买 1 台（node1）→ 等 `dl_v2` 全部下载完成 → 再买其余 2 台 → 继续后续阶段。**
+>
+> 理由：下载阶段耗时 1-2 小时且是最容易失败的环节（404 / 坏包 / 磁盘不足 / 菜单错位），
+> 提前把 3 台都开起来既烧钱又掩盖问题；先开 node1 还能顺带验证镜像（wget / 分区 / 密码 / 菜单位），
+> 把镜像类缺陷挡在最便宜的时刻。**不要用 `--Amount 3` 一次开满。**
+
 ```bash
 aliyun ecs RunInstances \
   --RegionId cn-beijing --ZoneId cn-beijing-h \
@@ -147,8 +168,8 @@ aliyun ecs RunInstances \
   --SystemDisk.Category cloud_essd --SystemDisk.Size 80 \
   --InternetMaxBandwidthOut 100 --InternetChargeType PayByTraffic \
   --InstanceChargeType PostPaid --SpotStrategy SpotAsPriceGo --SpotDuration 0 \
-  --Password "Egova@123" --Amount 3 \
-  --HostName qijian-node --InstanceName qijian-deploy
+  --Password "$ROOT_PASS" --Amount 1 \
+  --HostName qijian-node1 --InstanceName qijian-deploy-n1
 ```
 
 > ⚠️ aliyun-cli `RunInstances` 必须加 `--RegionId`（否则静默失败）；spot 实例公网 IP 必须主动调 `AllocatePublicIpAddress` 获取。
@@ -159,7 +180,7 @@ aliyun ecs RunInstances \
 ### 阶段 2：密钥分发 + 基础连通
 
 ```bash
-sshpass -p "Egova@123" ssh-copy-id -o StrictHostKeyChecking=no root@<公网IP>
+sshpass -p "$ROOT_PASS" ssh-copy-id -o StrictHostKeyChecking=no root@<公网IP>
 ```
 
 验证：`ssh root@<公网IP> 'uname -a; cat /etc/os-release | head -3'`
@@ -180,7 +201,7 @@ sshpass 不可用时替代方案：
    2                  # ⑤ script_select：INSTALL_FILE_ARRAY[1]=ms-eurbanpro（麒舰微服务清单）
                       # 空行 = web_ver 默认 release720
    majianquan         # ⑥ account
-   Egova@123          # ⑦ password
+   $DL_PASS           # ⑦ password（DL_PASS，未配置时沿用 ROOT_PASS）
    faq                # ⑧ project
    0                  # ⑨ web_app_select（全选）
    ```
@@ -478,7 +499,7 @@ curl -s -H 'Content-Type: application/json' -X POST "$URL" --data-binary @/tmp/_
      ```bash
      aliyun ecs RunCommand --RegionId <region> --InstanceId.1 i-xxx --InstanceId.2 i-yyy \
        --Type RunShellScript --Name reset-root-pwd \
-       --CommandContent "echo 'root:Egova@123' | chpasswd; \
+       --CommandContent "echo 'root:<ROOT_PASS>' | chpasswd; \
          sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config; \
          sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; \
          systemctl restart sshd"
@@ -589,7 +610,7 @@ skill xinchuang-pkg-probe        # 或按 skill 内的参数化方式调起
 
 ## 善后提醒
 
-1. **改密**：`Egova@123` 是出厂默认，生产环境立即改
+1. **改密**：出厂默认口令已不再写入脚本/文档；部署完成后按密钥管理要求立即改密（D15，历史口令需轮换）
 2. **自动释放时间**：抢占式次日 23:59 被阿里云回收，长期使用请转按量付费
 3. **浏览器验收**：访问 `http://<n1>:8080` 走一遍登录 + 关键菜单
 4. **留痕**：把 3 个 InstanceId / 公网 IP / 本次 OS / preset 写入 memory
@@ -602,6 +623,97 @@ skill xinchuang-pkg-probe        # 或按 skill 内的参数化方式调起
 - `scripts/push_dingtalk.sh`：钉钉推送
 - `config/os_image_map.yml`：OS → 镜像 → dl_v2 菜单映射（2026-11-06 已修正 arch/服务类型）
 - `config/node_roles.yml`：节点分布预设（auto_deploy.sh 的 svc_map 与之对应）
+- `scripts/deploy_record.py`：**部署后闭环**（部署记录 md + 可选 dws doc 发布，见下节）
+
+## 部署后闭环（A 链：探测 → 包归属 → 部署记录）
+
+`auto_deploy.sh` 在验收/总结之后追加了一段**受控钩子**（脚本末尾 `# ---------- K 部署后闭环 ----------`），
+原有采购→部署→验收逻辑与退出码不变。钩子做三件事：
+
+1. **版本探测**（可选）：只有同时设置 `PROBE_SCANNER` 与 `PROBE_NODES` 才调
+   `xinchuang-pkg-probe/scripts/run.sh`，且固定传 `--dry-run`（只探测、不写矩阵）。
+   产物落在 `$RUN_DIR/probe/`，并把 `parsed.json` / `result.json` / `probe_raw.txt`
+   显式复制到 `$RUN_DIR/`。
+2. **包归属推导**：调 `xinchuang-pkg-probe/scripts/package_provenance.py --dry-run`，
+   输出 `$RUN_DIR/provenance.json`（只读推导，不写表）。
+3. **部署记录**：调 `scripts/deploy_record.py` 生成本地 `$RUN_DIR/deploy_record.md`。
+   缺什么输入就在记录里写「待确认」，不会中断部署。
+
+### 直接命令
+
+```bash
+# 1) 自动：部署完成后带探测一起跑
+PROBE_SCANNER=101.200.233.112 \
+PROBE_NODES=101.200.85.159,101.200.180.202,101.200.151.219 \
+bash scripts/auto_deploy.sh
+
+# 2) 只补部署记录（不重新部署）
+python -I scripts/deploy_record.py \
+  --run-id 20261202T100000-qijian-auto-1202 \
+  --workdir /d/opencode/file/2026-12-02 \
+  --run-dir /d/opencode/file/2026-12-02/runs/20261202T100000-qijian-auto-1202 \
+  --dry-run
+
+# 3) 包归属推导（只读，输出 provenance.json）
+python -I C:/Users/majq1/.agents/skills/xinchuang-pkg-probe/scripts/package_provenance.py \
+  --dry-run --note-field-id szS5Anc \
+  --manifest-members "$RUN_DIR/manifest_members.txt" \
+  --out "$RUN_DIR/provenance.json"
+```
+
+### 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PROBE_SCANNER` / `PROBE_NODES` | 空 | 同时非空才探测；节点逗号分隔 |
+| `PROBE_SCANNER_KEY` | `~/.ssh/id_rsa` | 本机→扫描机私钥 |
+| `PROBE_NODE_KEY` | `/root/.ssh/id_rsa` | 扫描机→节点私钥（扫描机上路径） |
+| `RUN_ID` | `$(date +%Y%m%dT%H%M%S)-$INSTANCE_NAME` | 本次运行标识 |
+| `RUN_DIR` | `$WORKDIR/runs/$RUN_ID` | 闭环产物目录（含 instances.txt 快照） |
+| `RECORD_DOC` | `0` | `1` 才尝试发布在线文档 |
+| `APPROVE_DEPLOY_DOC` | 空 | `approval_deploy_doc.json` 路径 |
+| `RECORD_FOLDER` | 空 | 目标文档文件夹 nodeId/URL |
+| `SECOPS_PUBLISH` | 空 | 必须为 `1` 才允许发布（第二把钥匙） |
+| `PYTHON` | `python` | Windows 下的解释器命令 |
+| `ONEINSTALL_REPO` | `D:/git/oneinstall_v2` | 包归属推导用的仓库根 |
+
+### RUN_DIR 产物
+
+```text
+$RUN_DIR/
+├── instances.txt            # 共享 instances.txt 的快照（同一天多次部署互不覆盖）
+├── probe.log                # run.sh 输出
+├── probe/<RUN_ID>/          # run.sh 原始产物
+├── parsed.json              # probe 解析（复制）
+├── result.json              # probe 汇总（复制）
+├── probe_raw.txt            # probe 原始（复制）
+├── provenance.json          # 包归属推导（含 evidence/conflicts）
+├── provenance.log
+├── deploy_record.md         # 部署记录（本地，总是生成）
+└── deploy_record.log
+```
+
+### 失败处理（都不影响部署结论）
+
+| 情况 | 处理 |
+|---|---|
+| 未设 `PROBE_SCANNER/PROBE_NODES` | 跳过探测，记录里写「待确认」，继续出记录 |
+| 本机无 `python3`（run.sh 依赖） | 写 `probe.log` 说明后跳过，继续 |
+| probe 失败 / 超时 | 记 `probe rc≠0`，`PROBE_RC` 只用于回显；部署结论不变 |
+| `package_provenance.py` 失败 | 记 `provenance.log`，记录里包归属段写「待确认」 |
+| `deploy_record.py` 失败 | 记 `deploy_record.log`，仅告警 |
+| `RECORD_DOC=1` 但缺 approval 或 `SECOPS_PUBLISH!=1` | 只写本地 md，打印 `[gate]`，不发布 |
+| `dws doc create` 失败 | 保留本地 md，返回非 0（由调用方决定是否重试），不重放创建 |
+
+### 安全边界
+
+- 钩子里的 probe 固定 `--dry-run`，**不写 AI 表格**；包归属只做推导，`package_provenance.py` 已无写表路径
+  （唯一写表出口是 `update_aitable.py --backup-dir`，K 段不调用）。
+- 在线文档发布需**双钥匙**：`approval_deploy_doc.json`（`scope=deploy_doc`、`run_id` 匹配、24h 内、
+  有 `approved_by`）+ `SECOPS_PUBLISH=1`；缺一即只写本地 md。
+- 不向钉钉群发消息；`notify` 仍是原有部署完成通知，闭环段不新增推送。
+- `run.sh` 目前不支持 `--run-id/--no-update`，钩子用 `--dry-run` + 最新子目录复制来等价；
+  等 run.sh 支持后改为直接传 `--run-id "$RUN_ID" --no-update` 即可。
 
 
 ---

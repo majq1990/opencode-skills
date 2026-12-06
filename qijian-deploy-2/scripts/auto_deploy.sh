@@ -26,7 +26,6 @@ IMAGE=${IMAGE:-m-0jl4fem5xgqm8roo9hhq}
 VSW=${VSW:-vsw-0jlfj7todyuefm058cws1}
 SG=${SG:-sg-0jl01sye88jzlm50c89d}
 TYPE=${TYPE:-ecs.e-c1m4.2xlarge}
-ROOT_PASS='Egova@123'
 LICENSE=${LICENSE:-172.21.133.146:11113}
 PROJECT=${PROJECT:-faq}
 DISK=${DISK:-200}; NODES=${NODES:-3}
@@ -38,17 +37,45 @@ DL_MENU_A=${DL_MENU_A:-3}; DL_MENU_B=${DL_MENU_B:-1}; DL_MENU_C=${DL_MENU_C:-1}
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR=${WORKDIR:-/d/opencode/file/$(date +%F)}
 LOG=$WORKDIR/auto-deploy.log
-WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=6529f41717e2d0582db6d251c94a6bca7a1196eb8a029a0e9998975c57c245fc'
 T0=$(date +%s)
+
+# ---------- 敏感凭据（D15：只做“读取改造”，不再硬编码任何口令/token） ----------
+#   ROOT_PASS        ← 环境变量 ROOT_PASS，或 ROOT_PASS_FILE（默认 ~/.qijian/root_pass，权限 600）
+#   DINGTALK_WEBHOOK ← 环境变量 DINGTALK_WEBHOOK，或 DINGTALK_WEBHOOK_FILE（默认 ~/.qijian/dingtalk_webhook）
+# ⚠️ 代码改造不消除已泄露事实：历史上已出现在脚本、日志、备份里的 root 口令与 webhook token
+#    必须立即在钉钉机器人后台重置 access_token，并在服务器侧改 root 密码；轮换不在脚本能力内。
+read_secret() { # $1=环境变量值 $2=文件路径；读到第一行非空即返回
+  if [ -n "${1:-}" ]; then printf '%s' "$1"; return 0; fi
+  if [ -n "${2:-}" ] && [ -r "$2" ]; then
+    local v; v=$(head -1 "$2" 2>/dev/null | tr -d '\r\n')
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+  fi
+  return 1
+}
+ROOT_PASS_FILE=${ROOT_PASS_FILE:-$HOME/.qijian/root_pass}
+if ! ROOT_PASS=$(read_secret "${ROOT_PASS:-}" "$ROOT_PASS_FILE"); then
+  echo "[FATAL] 未配置 root 口令：请 export ROOT_PASS 或写入 $ROOT_PASS_FILE（chmod 600）；拒绝启动" >&2
+  exit 2
+fi
+export QJ_PASS="${QJ_PASS:-$ROOT_PASS}"   # rrun.py 复用同一口令（其内部已无硬编码默认）
+DINGTALK_WEBHOOK_FILE=${DINGTALK_WEBHOOK_FILE:-$HOME/.qijian/dingtalk_webhook}
+WEBHOOK=$(read_secret "${DINGTALK_WEBHOOK:-}" "$DINGTALK_WEBHOOK_FILE" || true)
 
 while [ $# -gt 0 ]; do case "$1" in
   --region) REGION=$2; shift 2;; --zone) ZONE=$2; shift 2;;
   --disk) DISK=$2; shift 2;; --nodes) NODES=$2; shift 2;;
   --project) PROJECT=$2; shift 2;;
+  --instance-name) INSTANCE_NAME=$2; shift 2;;   # O1：chain.py 会传该参数
   --reuse) REUSE=1; shift;;   # 复用 $WORKDIR/instances.txt 已采购实例（断点续跑）
   *) echo "未知参数 $1"; exit 2;; esac; done
 
-mkdir -p "$WORKDIR"; exec > >(tee -a "$LOG") 2>&1
+# ---------- RUN_ID / RUN_DIR（D1 前置） ----------
+# 原先只在 K 段定义，导致 I 段验收日志只能写 WORKDIR、chain.py 读 RUN_DIR 恒 missing。
+# 这里前置为幂等默认值（chain.py 通过环境变量 RUN_ID/RUN_DIR 传入时优先用传入值），K 段直接复用。
+RUN_ID=${RUN_ID:-$(date +%Y%m%dT%H%M%S)-${INSTANCE_NAME}}
+RUN_DIR=${RUN_DIR:-$WORKDIR/runs/$RUN_ID}
+
+mkdir -p "$WORKDIR" "$RUN_DIR"; exec > >(tee -a "$LOG") 2>&1
 echo "==== 麒舰全自动部署 $(date '+%F %T') $REGION/$ZONE 盘=${DISK}G 节点=$NODES ===="
 
 is_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
@@ -56,6 +83,9 @@ is_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
 #           ② 10 分钟内同内容只推一次，避免重试风暴刷屏
 notify() {
   local T="$1" B="$2"
+  if [ -z "${WEBHOOK:-}" ]; then
+    echo "[notify] 未配置 webhook，跳过推送：$T"; return 0
+  fi
   python - "$T" "$B" > "$WORKDIR/_ding.json" <<'PY'
 import json, sys
 t, b = sys.argv[1], sys.argv[2]
@@ -77,6 +107,22 @@ die() { notify "【麒舰部署 · $1】" "$2（累计耗时 $(( ($(date +%s)-T0
 R() { python "$SCRIPT_DIR/rrun.py" exec "$@"; }
 P() { python "$SCRIPT_DIR/rrun.py" stdin "$@"; }
 elapsed() { echo "累计 $(( ($(date +%s)-T0)/60 )) 分钟"; }
+
+# ---------- 失败态兜底（D1） ----------
+# 非 0 退出时补写 RUN_DIR/chain_state.json（state=已部署-失败），正常结束不写；
+# 已存在 chain_state.json（chain.py 写的）时不覆盖，保证编排器状态优先。
+DEPLOY_OK=0
+write_fail_state() {
+  local rc=$?
+  [ "${DEPLOY_OK:-0}" = "1" ] && return 0
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
+  local f="$RUN_DIR/chain_state.json"
+  [ -f "$f" ] && return 0
+  printf '{"state":"已部署-失败","exit_code":%d,"ts":"%s","source":"auto_deploy.sh","run_id":"%s"}\n' \
+    "$rc" "$(date '+%F %T')" "${RUN_ID:-}" > "$f" 2>/dev/null || true
+  echo "[fatal] 部署异常退出 rc=$rc，已记录失败态 $f"
+}
+trap write_fail_state EXIT
 
 # ---------- A 预检 ----------
 command -v aliyun >/dev/null || die 预检失败 "aliyun-cli 不存在"
@@ -173,8 +219,15 @@ P "$N1" --cmd "cat > /root/.wgetrc" --input "$WORKDIR/wgetrc" >/dev/null
 # 第 4 位 base_select=2（base+env-base 全量）：缺它则 env-common-bin(zookeeper/kafka)、
 # env-tools-script(lua-resty)、env-security-toolbox 三包不下载，部署必挂（2026-11-08 教训）
 printf '%s\n' "$DL_MENU_A" "$DL_MENU_B" "$DL_MENU_C" > "$WORKDIR/dl_input.txt"
-printf '2\n2\n\nmajianquan\nEgova@123\n%s\n0\n' "$PROJECT" >> "$WORKDIR/dl_input.txt"
+# D15：包下载账号口令同样不再写死（DL_PASS 未配置时沿用 root 口令，保持历史行为）
+DL_USER=${DL_USER:-majianquan}
+DL_PASS_FILE=${DL_PASS_FILE:-$HOME/.qijian/dl_pass}
+DL_PASS=$(read_secret "${DL_PASS:-}" "$DL_PASS_FILE" || true)
+[ -n "${DL_PASS:-}" ] || DL_PASS="$ROOT_PASS"
+printf '2\n2\n\n%s\n%s\n%s\n0\n' "$DL_USER" "$DL_PASS" "$PROJECT" >> "$WORKDIR/dl_input.txt"
+chmod 600 "$WORKDIR/dl_input.txt" 2>/dev/null || true
 P "$N1" --cmd "cat > /root/dl_input.txt" --input "$WORKDIR/dl_input.txt" >/dev/null
+rm -f "$WORKDIR/dl_input.txt" 2>/dev/null || true   # D15：上传后即删除本地明文输入（远端文件供 dl_v2 读取）
 # 官方 dl_v2.sh 前台执行；SSH 断连风险用本地后台承接（远端前台保证 stdin 正常）
 launch_dl
 fi
@@ -313,9 +366,24 @@ P "$N1" --cmd "cat > /root/render.friday.txt" --input "$WORKDIR/render.friday.tx
 RENDER_OUT=$(R "$N1" --cmd "bash /root/render.friday.txt" 2>&1)
 echo "$RENDER_OUT" | grep -E 'RENDER_ERRS|RENDER_OK' | tail -2
 # 以「hosts.yml 里三台私网 IP 是否真的写进去」为准，而不是某个魔法字符串
-RENDER_CHECK=$(R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq '.all.hosts | [.node1.ansible_ssh_host, .node2.ansible_ssh_host, .node3.ansible_ssh_host] | join(\",\")' /egova/onekey_install/oneinstall_v2/ansible/inventory/hosts.yml" 2>/dev/null | tail -1 | tr -d '\r')
-echo "hosts.yml 三台: $RENDER_CHECK"
-[ "$RENDER_CHECK" = "$P1,$P2,$P3" ] || die 渲染失败 "hosts.yml IP 未写对（实际:$RENDER_CHECK 期望:$P1,$P2,$P3）"
+# （2026-11-19 教训：内联 yq 表达式经 PowerShell/ssh 多层引号会被吃掉，回读恒为空 → 误判渲染失败）
+P "$N1" --cmd "cat > /root/render_check.sh" --input "$SCRIPT_DIR/render_check.sh" >/dev/null
+CHKOUT=$(R "$N1" --cmd "sed -i 's/\r$//' /root/render_check.sh; bash /root/render_check.sh" 2>/dev/null)
+RENDER_CHECK=$(echo "$CHKOUT" | grep '^HOSTS=' | cut -d= -f2- | tr -d '\r')
+LIC_CHECK=$(echo "$CHKOUT" | grep '^LICENSE=' | cut -d= -f2- | tr -d '\r')
+echo "hosts.yml 三台: $RENDER_CHECK ; license: ${LIC_CHECK:-空}"
+[ "$RENDER_CHECK" = "$P1,$P2,$P3" ] || die 渲染失败 "hosts.yml IP 未写对（实际:${RENDER_CHECK:-空} 期望:$P1,$P2,$P3）"
+if [ -z "$LIC_CHECK" ] || [ "$LIC_CHECK" = '""' ]; then
+  echo "  ⚠️ license 为空，补写 $LICENSE"
+  R "$N1" --cmd "printf 'LICENSE=$LICENSE\n' > /egova/render.env; export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq -i '.egova_license_url = \"$LICENSE\"' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml; grep '^egova_license_url' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml" 2>/dev/null | tail -1
+fi
+# outlet_nginx_ip 必须非空，否则 install.sh 的 ensure_global_config 会抢走 stdin 去交互配置，
+# 后台部署直接起不来（2026-11-19 openEuler 实测踩坑）
+OUTLET=$(R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq -r '.outlet_nginx_ip // \"\"' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml | tr -d '\"'" 2>/dev/null | tr -d '\r' | head -1)
+if [ -z "$OUTLET" ]; then
+  echo "  ⚠️ outlet_nginx_ip 为空，补写 $P1"
+  R "$N1" --cmd "export PATH=/egova/onekey_install/oneinstall_v2/src/bin:\$PATH; yq -i '.outlet_nginx_ip = \"$P1\"' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml; grep '^outlet_nginx_ip' /egova/onekey_install/oneinstall_v2/ansible/group_vars/all.yml" 2>/dev/null | tail -1
+fi
 echo "渲染完成（周五实际分配）"; elapsed
 
 # ---------- G install.sh 0/1/2 + 3 触发（规则5：工具跑，只看日志；遇错记录上报不修） ----------
@@ -448,7 +516,9 @@ if [ -f "$SCRIPT_DIR/acc_verify.sh" ]; then
   echo "[I2] 运行 skill 验收脚本 acc_verify.sh ..."
   python "$SCRIPT_DIR/rrun.py" put "$N1" "$SCRIPT_DIR/acc_verify.sh" /root/acc_verify.sh >/dev/null 2>&1
   ACC=$(R "$N1" --cmd 'sed -i "s/\r$//" /root/acc_verify.sh; bash /root/acc_verify.sh' 2>/dev/null)
-  echo "$ACC" > "$WORKDIR/acceptance_skill.log"
+  # D1：主写入 RUN_DIR（chain.py check_acceptance 读这里）；再 cp 一份到 WORKDIR 兼容旧流程
+  echo "$ACC" > "$RUN_DIR/acceptance_skill.log"
+  cp -f "$RUN_DIR/acceptance_skill.log" "$WORKDIR/acceptance_skill.log" 2>/dev/null || true
   echo "$ACC" | grep -aE '^\[FAIL\]|结果:' | tail -20
   ACCLINE=$(echo "$ACC" | grep -a '结果:' | tail -1 | tr -d '\r')
   echo "验收摘要: $ACCLINE"
@@ -470,3 +540,143 @@ License：$LICENSE（固定）
 EOF
 notify 【麒舰自动部署 · 完成】 "总耗时 $ELAPSED_MIN 分钟；入口 HTTP $ENTRY；详见 SUMMARY.md"
 echo "==== 结束：$WORKDIR/SUMMARY.md ===="
+
+# ---------- K 部署后闭环（A 链：探测 → 包归属 → 部署记录） ----------
+# 受控追加：不改上面的部署/验收/退出码语义。
+#   - 只有显式设置 PROBE_SCANNER + PROBE_NODES 才跑版本探测；probe 失败只记录，不判部署失败
+#   - probe 一律 --dry-run（不写矩阵）；包归属也只做 dry-run 推导（写表唯一出口是 update_aitable）
+#   - 部署记录默认只写本地 md；RECORD_DOC=1 才尝试发布（还需 approval + SECOPS_PUBLISH=1）
+#   - 本段末尾 true 保持脚本原退出码（原最后一条命令是 echo，退出码 0）
+# D1：RUN_ID/RUN_DIR 已在脚本前部定义并 mkdir；这里只做幂等复用，不重复覆盖
+RUN_ID=${RUN_ID:-$(date +%Y%m%dT%H%M%S)-${INSTANCE_NAME}}
+RUN_DIR=${RUN_DIR:-$WORKDIR/runs/$RUN_ID}
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+# RUN_DIR 隔离 instances：同一天第二次部署不覆盖共享文件（只复制，不改原文件）
+if [ -s "$WORKDIR/instances.txt" ] && [ ! -s "$RUN_DIR/instances.txt" ]; then
+  cp "$WORKDIR/instances.txt" "$RUN_DIR/instances.txt" 2>/dev/null || true
+fi
+if [ -s "$WORKDIR/instance-ids.txt" ] && [ ! -s "$RUN_DIR/instance-ids.txt" ]; then
+  cp "$WORKDIR/instance-ids.txt" "$RUN_DIR/instance-ids.txt" 2>/dev/null || true
+fi
+
+echo "[K] 部署后闭环 RUN_ID=$RUN_ID RUN_DIR=$RUN_DIR"
+
+# D9：A1 产物清单 manifest.tsv（package_file / member / size / sha256）
+#   优先 node1 上 tar -tzf 真实成员；失败降级为包级（member=*）并标 WARN；绝不阻塞部署。
+gen_manifest() {
+  local mt="$RUN_DIR/manifest.tsv"
+  local mdir="${MANIFEST_DIR:-/root}"
+  printf '# package_file\tmember\tsize\tsha256\n' > "$mt"
+  if [ -z "${N1:-}" ]; then
+    echo "[K] ⚠️ 无 node1 地址，manifest 为空（WARN，不阻塞）"
+    return 0
+  fi
+  local tmp="$RUN_DIR/_manifest_members.tsv"
+  python "$SCRIPT_DIR/rrun.py" exec "$N1" --no-rc --no-stderr \
+    --cmd "cd ${mdir} 2>/dev/null || exit 0; for f in *.tar.gz *.tgz; do [ -f \"\$f\" ] || continue; sz=\$(stat -c %s \"\$f\" 2>/dev/null); sum=\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1); tar -tzf \"\$f\" 2>/dev/null | while IFS= read -r m; do printf '%s\t%s\t%s\t%s\n' \"\$f\" \"\$m\" \"\$sz\" \"\$sum\"; done; done" \
+    > "$tmp" 2>/dev/null
+  if [ -s "$tmp" ] && grep -q "$(printf '\t')" "$tmp"; then
+    cat "$tmp" >> "$mt"
+    echo "[K] manifest（成员级）→ $mt（$(tail -n +2 "$mt" | wc -l | tr -d ' ') 行）"
+  else
+    echo "[K] ⚠️ 成员级 manifest 失败，降级为包级（member=*，WARN）"
+    python "$SCRIPT_DIR/rrun.py" exec "$N1" --no-rc --no-stderr \
+      --cmd "cd ${mdir} 2>/dev/null || exit 0; for f in *.tar.gz *.tgz; do [ -f \"\$f\" ] || continue; printf '%s\t*\t%s\t%s\n' \"\$f\" \"\$(stat -c %s \"\$f\" 2>/dev/null)\" \"\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1)\"; done" \
+      >> "$mt" 2>/dev/null
+    if [ "$(tail -n +2 "$mt" | wc -l | tr -d ' ')" = "0" ]; then
+      echo "[K] ⚠️ manifest 为空（chain.py 侧会标 manifest_missing，不阻塞）"
+    fi
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 0
+}
+
+# K1-K5 收进函数：D1 段内门不通过时不执行，但不改部署退出码语义（不用 exit 1）
+k_chain() {
+  local PY=${PYTHON:-python}
+  local PROBE_SKILL="/c/Users/majq1/.agents/skills/xinchuang-pkg-probe/scripts"
+  local PROV_PY="$PROBE_SKILL/package_provenance.py"
+  local REC_PY="$SCRIPT_DIR/deploy_record.py"
+  local PROBE_RC=0
+
+  # D9：manifest 先生成（A1），失败降级不阻塞
+  gen_manifest
+
+  if [ -n "${PROBE_SCANNER:-}" ] && [ -n "${PROBE_NODES:-}" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "[K] ⚠️ 跳过版本探测：run.sh 依赖 python3（当前环境未找到）" | tee "$RUN_DIR/probe.log"
+    elif [ ! -f "$PROBE_SKILL/run.sh" ]; then
+      echo "[K] ⚠️ 跳过版本探测：缺 $PROBE_SKILL/run.sh" | tee "$RUN_DIR/probe.log"
+    else
+      echo "[K] 版本探测: scanner=$PROBE_SCANNER nodes=$PROBE_NODES"
+      # run.sh 暂不支持 --run-id/--no-update；用 --dry-run 保证不写矩阵，产物落 RUN_DIR/probe
+      bash "$PROBE_SKILL/run.sh" \
+        --scanner "${PROBE_SCANNER}" \
+        --nodes "${PROBE_NODES}" \
+        --scanner-key "${PROBE_SCANNER_KEY:-$HOME/.ssh/id_rsa}" \
+        --node-key "${PROBE_NODE_KEY:-/root/.ssh/id_rsa}" \
+        --batch "$RUN_ID" \
+        --result-dir "$RUN_DIR/probe" \
+        --dry-run > "$RUN_DIR/probe.log" 2>&1
+      PROBE_RC=$?
+      if [ "$PROBE_RC" -ne 0 ]; then
+        echo "[K] ⚠️ 版本探测失败 rc=$PROBE_RC（只记录，不判部署失败）→ $RUN_DIR/probe.log"
+      fi
+      # run.sh 自建 RUN_ID 子目录：取最新一个，把 3 个产物显式复制进 RUN_DIR
+      LATEST=$(ls -1dt "$RUN_DIR/probe"/*/ 2>/dev/null | head -1)
+      if [ -n "${LATEST:-}" ]; then
+        for f in parsed.json result.json probe_raw.txt; do
+          if [ -f "$LATEST$f" ]; then
+            cp -f "$LATEST$f" "$RUN_DIR/$f" 2>/dev/null || true
+          fi
+        done
+        echo "[K] probe 产物已复制: $(ls -1 "$RUN_DIR" 2>/dev/null | tr '\n' ' ')"
+      fi
+    fi
+  else
+    echo "[K] 未设置 PROBE_SCANNER/PROBE_NODES，跳过版本探测（写入 deploy_record 待确认）"
+  fi
+
+  # 包归属推导（只读，dry-run；本脚本不写表，--apply 语义已删除）
+  if [ -f "$PROV_PY" ]; then
+    "$PY" -I "$PROV_PY" --dry-run \
+      --repo "${ONEINSTALL_REPO:-D:/git/oneinstall_v2}" \
+      --manifest-members "$RUN_DIR/manifest.tsv" \
+      --out "$RUN_DIR/provenance.json" \
+      >> "$RUN_DIR/provenance.log" 2>&1 \
+      && echo "[K] 包归属推导 OK → $RUN_DIR/provenance.json" \
+      || echo "[K] ⚠️ 包归属推导失败（只记录）→ $RUN_DIR/provenance.log"
+  else
+    echo "[K] ⚠️ 缺 $PROV_PY，跳过包归属"
+  fi
+
+  # 部署记录（总是生成本地 md；RECORD_DOC=1 且双钥匙满足才发布）
+  if [ -f "$REC_PY" ]; then
+    REC_ARGS=(--run-id "$RUN_ID" --workdir "$WORKDIR" --run-dir "$RUN_DIR"
+              --out "$RUN_DIR/deploy_record.md")
+    if [ "${RECORD_DOC:-0}" = "1" ]; then
+      REC_ARGS+=(--publish)
+      [ -n "${APPROVE_DEPLOY_DOC:-}" ] && REC_ARGS+=(--approve-publish "$APPROVE_DEPLOY_DOC")
+      [ -n "${RECORD_FOLDER:-}" ] && REC_ARGS+=(--folder "$RECORD_FOLDER")
+    fi
+    "$PY" -I "$REC_PY" "${REC_ARGS[@]}" >> "$RUN_DIR/deploy_record.log" 2>&1 \
+      && echo "[K] 部署记录 OK → $RUN_DIR/deploy_record.md" \
+      || echo "[K] ⚠️ 部署记录生成失败（不影响部署结论）→ $RUN_DIR/deploy_record.log"
+  else
+    echo "[K] ⚠️ 缺 $REC_PY，跳过部署记录"
+  fi
+
+  echo "[K] 闭环结束（probe rc=$PROBE_RC；部署结论不变）"
+}
+
+# D1 段内验收门：ACCLINE 不含 FAIL=0（空 / “未执行” / FAIL>0）→ 不跑 K1-K5。
+# 只跳过闭环，不改部署退出码（设计 A0 是“钩子退出”，不是“部署失败”）。
+if printf '%s' "${ACCLINE:-}" | grep -q 'FAIL=0'; then
+  k_chain
+else
+  echo "[K] 验收 FAIL>0 或缺失，跳过 K1-K5（ACCLINE=${ACCLINE:-空}）"
+  printf 'skip: ACCLINE=%s\n' "${ACCLINE:-空}" > "$RUN_DIR/k_skipped.txt" 2>/dev/null || true
+fi
+
+DEPLOY_OK=1
+true
