@@ -5,6 +5,9 @@
 
 ## 0. 前置
 
+> 环境准备（采购/初始化/建号/延期/收尾）详见 `RUN_wukong_env.md`。
+> ⛔ 开考前必读本文第 0.5 节「环境准备避坑清单」——清库红线 + 8 项验收。
+
 - 阅卷表节点：`ZX6GRezwJl7Dba5Kijdk17GPVdqbropQ`（钉钉 sheet）
   - 主表 `st-f0fdfb04-5317`；马健权 `st-245b4f16-8174`；郭跃增 `st-8cf690ec-68143`；陈马钦 `st-8cf690ec-68118`；考官4 `st-1c19b83a-95359`；考官5 `st-1c19b83a-95588`
 - 悟空平台：http://8.130.127.28:8080/wukong/index.html（考生账号=拼音全名+工号，密码 eGova@123）
@@ -27,6 +30,52 @@
 - `byurl.mjs <url关键词> <shot|click|evaljs> <arg>` — **按 URL 定位标签页**（CDP 页面顺序跨连接不稳定，禁止用索引定位）
 - `reload_layers.mjs <url关键词> <out.json>` — 刷新页面并抓 page-layer/list + layer-menu/tree/list 响应
 - `pull_page_config.js` — 在页面内回放 page/detail 拿接口分类/过滤器/交互链
+
+## 0.5 环境准备（开考前必做，踩坑清单）
+
+### ⛔ 清库红线（12-10 事故根因）
+清脏数据**只能删 `creator<>'admin'` 的数据，admin 基础数据必须保留**：
+```sql
+-- ✅ 正确（10月做法）
+DELETE FROM wukong.com_user WHERE username <> 'admin';
+DELETE c FROM wukong_page_card c JOIN wukong_page p ON c.pageId=p.id WHERE p.creator<>'admin';
+DELETE l FROM wukong_page_layer l JOIN wukong_page p ON l.pageId=p.id WHERE p.creator<>'admin';
+DELETE s FROM wukong_page_sublayer s JOIN wukong_page_layer l ON s.layerId=l.id JOIN wukong_page p ON l.pageId=p.id WHERE p.creator<>'admin';
+DELETE FROM wukong_page_label WHERE pageId IN (SELECT id FROM (SELECT id FROM wukong_page WHERE creator<>'admin') t);
+DELETE FROM wukong_page WHERE creator<>'admin';
+DELETE FROM wukong_project WHERE creator<>'admin';
+DELETE FROM wukong_page_group WHERE creator<>'admin';
+-- ❌ 绝对禁止：DELETE FROM wukong_page; / wukong_project;（连 admin 模板一起删）
+```
+**admin 的 302 个页面/7 个项目就是模板库**（风格模板 type=2、主题模板 type=4、专题模板 type=1/3、弹窗 type=6）。
+删掉的后果：考生「模板中心」风格 tab 报「数据查询结果为空」、项目「主题」tab 显示「请先选择一个主题」、模板引用不了 → 考生无法完成 1.1/2.1.x 相关题目。
+
+### 开考前必做验收（8 项）
+1. `mysql -uroot -p'...' wukong -N -e "SELECT COUNT(*) FROM wukong_page WHERE creator='admin'"` → **必须 ≈300**（0 = 模板被删了）
+2. 同查 `wukong_project WHERE creator='admin'` → 必须 ≈7
+3. `SELECT COUNT(*) FROM wukong_page WHERE creator='admin' AND (name LIKE '%科技蓝%' OR name LIKE '%v3.0单屏%' OR name LIKE '%悟空认证大屏%')` → 必须 >0
+4. 用**考生账号**浏览器实测：模板中心「风格」tab 有内容、「专题」tab 有【悟空认证大屏-城管秩序】、项目「主题」tab 能选 v3.0单屏
+5. license：机器标识 = `ip link show` 的 MAC 去冒号（新机与镜像内置的授权 key 不同，别用旧 key）；有效期覆盖考核日+阅卷日
+6. 服务：dex/wukong/wuneng/videocenter/mysqld 全 active
+7. 考生账号：登录实测 ≥1 人（不是只 curl 200）
+8. 脏数据清理后**再查一次 admin 数据量**，确认没误删
+
+### 模板库缺失时的恢复流程（备用）
+开一台同镜像临时实例 → `mysqldump` 整库 → 导入 live 库的中转库 `wukong_src` → 把 admin 的
+`wukong_page / wukong_project / wukong_page_group / wukong_page_card / wukong_page_layer / wukong_page_sublayer`
+按 creator='admin' 插回 live 库 → DROP 中转库 → 释放临时实例。
+（前提：两机同 VPC 内网互通、live 库 mysqld 监听 3306 且 root@% 可远程）
+
+### 云助手（aliyun ecs RunCommand）正确姿势
+- 参数：`--InstanceId.1 <id>`（列表用 .1 后缀）、`--CommandContent` 传**明文脚本**（CLI 不解码 base64）
+- 取结果：`DescribeInvocationResults --InvokeId`，Output 是 base64
+- 走内网的两台机器互操作：用 **内网 IP**（`PrivateIpAddress`），不要走公网
+
+### 其他坑
+- `ecs.g6.2xlarge` 在 cn-wulanchabu-b 可能已停售 → 先 `DescribeAvailableResource` 查可用规格（u1-c1m4.2xlarge 等）
+- 按量实例考完要**显式 StopInstance + DeleteInstance**，否则持续计费
+- 账号到期时间默认 +1 YEAR，要全员延期得**无条件 UPDATE**（别加 `accountExpireTime < ...` 条件，那会漏掉本来就没到期的）
+- 考试期间延长考生有效期不改变"是否作答"判定，看的是 `wukong_page` 里有无作品
 
 ## 2. 单个考生阅卷步骤
 

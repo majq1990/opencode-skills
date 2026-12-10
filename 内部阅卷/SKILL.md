@@ -83,7 +83,7 @@ visibility: support-dept
 │   ├── grading_rules_qijian.md
 │   ├── grading_rules_starbridge.md / reference_baseline_starbridge.json
 │   ├── grading_rules_aicert.md / RUN_aicert.md
-│   ├── grading_rules_wukong.md / RUN_wukong.md
+│   ├── grading_rules_wukong.md / RUN_wukong.md / RUN_wukong_env.md
 │   └── RUN_submit_onbehalf.md   # 批量代交卷流程（未交卷处理）
 ├── reference_answers/           # 性能安全标准答卷（基线重建用）
 └── templates/grading_report_template.md   # 社招评分报告模板
@@ -175,7 +175,9 @@ visibility: support-dept
 
 ## 通道⑥ 悟空3.0认证阅卷（悟空平台实操 + 钉钉阅卷分配表）
 
-评分规则详见 `references/grading_rules_wukong.md`，完整流程详见 `references/RUN_wukong.md`。
+评分规则详见 `references/grading_rules_wukong.md`，完整流程详见 `references/RUN_wukong.md`，**开考前的环境准备见 `references/RUN_wukong_env.md`**。
+
+**⛔ 环境红线（开考前必做）**：清脏数据只能删 `creator<>'admin'` 的数据，**admin 的 302 个页面/7 个项目就是模板库**（风格/主题/专题模板都在里面），删全表会导致考生「模板中心风格为空、主题选不了、无法引用专题模板」→ 1.1/2.1.x 题目全部做不了。开考前必须验证 admin 模板数据量（COUNT≈302/7）并用考生账号实测模板中心。
 
 **核心口径**：效果优先（查看模式看呈现）；查看+编辑双模式（URL view→create）；数据对接判别动态接口/静态数据（编辑模式→数据页→接入方式）；地图没点位=效果不存在；核心扣分点对应评分说明逐项扣。
 
