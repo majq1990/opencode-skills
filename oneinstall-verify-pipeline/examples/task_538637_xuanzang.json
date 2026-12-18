@@ -1,0 +1,58 @@
+{
+  "issue": 538637,
+  "title": "玄藏一键部署调整",
+  "workdir": "D:\\opencode\\file\\<date>\\oneinstall_verify_538637",
+  "date_tag": "<YYYYMMDD>",
+  "jenkins": {
+    "expect_commit": "01d77b15",
+    "code_asserts": [
+      {
+        "file": "oneinstall_v2/ansible/roles/microservice/templates/service.env.j2",
+        "contains": ["app_type == 'xuanzang'"]
+      },
+      {
+        "file": "oneinstall_v2/ansible/inventory/template/ms_env_custom.yml",
+        "not_contains": ["USERCENTER_CLIENT_SECRET=3ea8c68449"]
+      }
+    ]
+  },
+  "ecs": {
+    "name_prefix": "xz-verify"
+  },
+  "checks": {
+    "service": "xuanzang",
+    "env_must_not_contain": ["USERCENTER_CLIENT_ID", "USERCENTER_CLIENT_SECRET", "TD_VERSION"],
+    "env_must_match": ["TD_URL=[0-9.]+:[0-9]+/trace"],
+    "acceptance_grep": ["GIS-玄藏", "结果: PASS="],
+    "before_lines": [
+      "--TD_VERSION=3 \\",
+      "--TD_URL=jdbc:TAOS-RS://172.16.7.160:6041/trace \\",
+      "--USERCENTER_CLIENT_ID=xuanzang \\",
+      "--USERCENTER_CLIENT_SECRET=3ea8c68449 \\"
+    ],
+    "extra_checks": [
+      {
+        "host": "node3",
+        "file": "/egova/apps/basic/eurbanpro/eurbanpro.env",
+        "must_contain": ["TD_VERSION=3", "jdbc:TAOS-WS://"],
+        "label": "麒舰平台 eurbanpro 仍保留 TD_VERSION=3 + jdbc:TAOS-WS"
+      }
+    ]
+  },
+  "redmine": {
+    "status_id": 18,
+    "assigned_to_id": 737,
+    "commit_lines": [
+      "分支 fix/xuanzang-538637，提交 b78d3972：fix(xuanzang): 启动参数去掉用户中心客户端与 TD_VERSION，TD_URL 改为 host:port/db（#538637）"
+    ],
+    "change_lines": [
+      "ansible/inventory/template/ms_env_custom.yml：xuanzang 启动参数去掉 --USERCENTER_CLIENT_ID=xuanzang、--USERCENTER_CLIENT_SECRET=3ea8c68449（由基准库系统配置维护，见关联 538636）",
+      "ansible/roles/microservice/templates/service.env.j2：xuanzang 的 TDengine3 依赖不再输出 --TD_VERSION，TD_URL 改为 host:port/database 格式（如 172.21.133.149:6041/trace）"
+    ],
+    "notes_tail": "验证截图见附件。请更新玄藏包后验证。"
+  },
+  "notify": {
+    "open_ids": ["DV7wiPCvGDNzsFecO13x6cHXR1N0UXiizPM"],
+    "tail": "请更新玄藏包后验证。"
+  }
+}

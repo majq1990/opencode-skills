@@ -1,0 +1,42 @@
+{
+  "jenkins": {
+    "base": "http://onekey.egova.com.cn:8099",
+    "job": "oneinstall_v2_test",
+    "user": "<jenkins_user>",
+    "token": "<jenkins_api_token>"
+  },
+  "oneops": {
+    "host": "http://oneops.egova.com.cn:8093",
+    "user": "<oneops_user>",
+    "password": "<oneops_password>"
+  },
+  "ecs": {
+    "region": "cn-wulanchabu",
+    "zone": "cn-wulanchabu-c",
+    "image": "m-0jl4fem5xgqm8roo9hhq",
+    "vswitch": "vsw-0jlfj7todyuefm058cws1",
+    "security_group": "sg-0jl01sye88jzlm50c89d",
+    "instance_type": "ecs.e-c1m4.2xlarge",
+    "disk_category": "cloud_essd",
+    "disk_size": 200,
+    "bandwidth": 100,
+    "password": "Egova@123",
+    "count": 3
+  },
+  "license_url": "172.21.133.146:11113",
+  "defaults": {
+    "dl": {
+      "os_menu": [3, 1, 1],
+      "base_select": 2,
+      "script_select": 2,
+      "post_inputs": ["0"],
+      "min_packages": 30,
+      "timeout_minutes": 300
+    },
+    "software": [
+      "mysql:node1", "redis:node1", "redis:node3", "nacos:node1", "TDengine:node1",
+      "TDengine3:node2", "zookeeper:node3", "kafka:node3", "postgresql:node1"
+    ],
+    "step3_yes": 40
+  }
+}
