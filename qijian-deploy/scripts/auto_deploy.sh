@@ -29,7 +29,8 @@ DISK=200; NODES=3
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR=/d/opencode/file/$(date +%F)
 LOG=$WORKDIR/auto-deploy.log
-WEBHOOK='https://oapi.dingtalk.com/robot/send?access_token=6529f41717e2d0582db6d251c94a6bca7a1196eb8a029a0e9998975c57c245fc'
+# 默认不推送钉钉：仅当显式设置环境变量 DINGTALK_WEBHOOK_TOKEN 时才启用
+WEBHOOK="${DINGTALK_WEBHOOK_TOKEN:+https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WEBHOOK_TOKEN}}"
 T0=$(date +%s)
 
 while [ $# -gt 0 ]; do case "$1" in
@@ -45,6 +46,10 @@ echo "==== 麒舰全自动部署 $(date '+%F %T') $REGION/$ZONE 盘=${DISK}G 节
 is_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
 notify() {
   local title="${1:-麒舰部署事件}" body="${2:-}"
+  if [ -z "${WEBHOOK:-}" ]; then
+    echo "[notify-disabled] $title"
+    return 0
+  fi
   # 走 stdin + Python urllib 发送，避免 Windows/Git Bash LANG=C 时 curl argv 被转 GBK 导致乱码
   printf '#oneinstall %s\n%s' "$title" "$body" | python "$SCRIPT_DIR/notify_dingtalk.py" "$WEBHOOK" >/dev/null 2>&1 || true
   echo "[notify] $title"

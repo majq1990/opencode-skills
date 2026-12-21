@@ -240,10 +240,15 @@ sshpass 不可用时替代方案：
 
 ## 钉钉推送规范
 
+**默认不推送钉钉**（webhook token 不再硬编码在仓库里）。需要通知时显式注入环境变量：
+
 ```bash
+export DINGTALK_WEBHOOK_TOKEN="<钉钉群自定义机器人的 access_token>"
 # 统一走 helper（中文走 stdin → Python urllib，UTF-8 安全；不要内联 curl -d "中文JSON"）
 bash scripts/push_dingtalk.sh "<标题>" "<正文>"
 ```
+
+未设置 `DINGTALK_WEBHOOK_TOKEN` 时：`auto_deploy.sh` / `push_dingtalk.sh` 只打印 `[notify-disabled] 标题`，不会发请求。
 
 > ⚠️ 不要用 `curl -d "{\"content\":\"#oneinstall 中文...\"}"` 内联发送：Windows/Git Bash 在 `LANG=C` 下会把 argv 里的中文按 GBK 转码，钉钉按 UTF-8 解码成 `���` 乱码（2026-12-19 实测）。必须走 `scripts/push_dingtalk.sh` 或 `printf ... | python scripts/notify_dingtalk.py "$WEBHOOK"`。
 
