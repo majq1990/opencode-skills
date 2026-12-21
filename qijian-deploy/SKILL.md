@@ -241,10 +241,11 @@ sshpass 不可用时替代方案：
 ## 钉钉推送规范
 
 ```bash
-curl -s -X POST "https://oapi.dingtalk.com/robot/send?access_token=${DINGTALK_WEBHOOK_TOKEN:-6529f41717e2d0582db6d251c94a6bca7a1196eb8a029a0e9998975c57c245fc}" \
-  -H "Content-Type: application/json" \
-  -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"#oneinstall ${TITLE}\n${CONTENT}\"}}"
+# 统一走 helper（中文走 stdin → Python urllib，UTF-8 安全；不要内联 curl -d "中文JSON"）
+bash scripts/push_dingtalk.sh "<标题>" "<正文>"
 ```
+
+> ⚠️ 不要用 `curl -d "{\"content\":\"#oneinstall 中文...\"}"` 内联发送：Windows/Git Bash 在 `LANG=C` 下会把 argv 里的中文按 GBK 转码，钉钉按 UTF-8 解码成 `���` 乱码（2026-12-19 实测）。必须走 `scripts/push_dingtalk.sh` 或 `printf ... | python scripts/notify_dingtalk.py "$WEBHOOK"`。
 
 | 触发 | 标题 |
 |---|---|

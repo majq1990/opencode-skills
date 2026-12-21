@@ -43,8 +43,12 @@ mkdir -p "$WORKDIR"; exec > >(tee -a "$LOG") 2>&1
 echo "==== 麒舰全自动部署 $(date '+%F %T') $REGION/$ZONE 盘=${DISK}G 节点=$NODES ===="
 
 is_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
-notify() { curl -s -m 15 -X POST "$WEBHOOK" -H "Content-Type: application/json" \
-  -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"#oneinstall $1\n$2\"}}" >/dev/null; echo "[notify] $1"; }
+notify() {
+  local title="${1:-麒舰部署事件}" body="${2:-}"
+  # 走 stdin + Python urllib 发送，避免 Windows/Git Bash LANG=C 时 curl argv 被转 GBK 导致乱码
+  printf '#oneinstall %s\n%s' "$title" "$body" | python "$SCRIPT_DIR/notify_dingtalk.py" "$WEBHOOK" >/dev/null 2>&1 || true
+  echo "[notify] $title"
+}
 die() { notify "【麒舰部署 · $1】" "$2（累计耗时 $(( ($(date +%s)-T0)/60 )) 分钟）"; exit 1; }
 R() { python "$SCRIPT_DIR/rrun.py" exec "$@"; }
 P() { python "$SCRIPT_DIR/rrun.py" stdin "$@"; }
@@ -343,5 +347,5 @@ License：$LICENSE（固定）
 验收：入口 HTTP $ENTRY
 结束状态：$(echo "$FINAL" | head -5)
 EOF
-notify 【麒舰自动部署 · 完成】 "总耗时 $ELAPSED_MIN 分钟；入口 HTTP $ENTRY；详见 SUMMARY.md"
+notify "【麒舰自动部署 · 完成】" "总耗时 $ELAPSED_MIN 分钟；入口 HTTP $ENTRY；详见 SUMMARY.md"
 echo "==== 结束：$WORKDIR/SUMMARY.md ===="
